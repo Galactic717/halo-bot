@@ -59,11 +59,14 @@ export const WORKSPACE_TOOLS: Tool[] = [
         return { output: `${basename(p)} is a binary file (${statSync(p).size} bytes). Use Shell to inspect it.`, isError: true };
       }
 
-      const lines = readFileSync(p, 'utf8').split('\n');
+      // The text as it is. With a number in front of every line, a small model took the numbers for part
+      // of the file and wrote code to strip them; a mark at the very start did the same.
+      const lines = readFileSync(p, 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/);
       const offset = Math.max(0, num(args.offset, 0));
       const limit = num(args.limit, 800);
-      const slice = lines.slice(offset, offset + limit).map((l, i) => `${offset + i + 1}\t${l}`);
-      return { output: clip(slice.join('\n')) };
+      const end = Math.min(lines.length, offset + limit);
+      const part = offset > 0 || end < lines.length ? `[lines ${offset + 1} to ${end} of ${lines.length}${end < lines.length ? `; offset ${end} reads on` : ''}]\n` : '';
+      return { output: clip(`${part}${lines.slice(offset, end).join('\n')}`) };
     },
   },
 

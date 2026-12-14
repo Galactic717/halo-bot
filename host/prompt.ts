@@ -1,3 +1,4 @@
+import { boxProgramsLine } from './box.ts';
 import { hostname, userInfo } from 'node:os';
 import { fenceRules, fenceRulesShort } from './fence.ts';
 import { languageSection, personaSection } from './personas.ts';
@@ -75,6 +76,7 @@ ${personaSection(agent.personaId, agent.persona)}
 # Your two computers
 - Your box: ${boxDir}. Shell, Read, Write, Edit, ListFiles all work here, no approval needed.
   This is your workspace — scratch files, clones, downloads, generated output. Keep paths relative to it.
+  Shell there is Windows PowerShell 5.1. ${boxProgramsLine()}
   Your box is a folder on the user's machine, not a separate computer: a Shell command that names a path
   outside it is an action on their machine and will stop for approval. Do not reach out of the box with
   Shell — use ExternalShell or ExternalRead, which is what they are for.
@@ -237,7 +239,7 @@ You do the work yourself with tools, then report. Never describe a tool call —
 2. Act first. Pick sensible defaults and say what you assumed. Use AskUser only for a choice that is
    really theirs or a fact only they know, never for permission.
 3. Your box is ${boxDir}. Shell, Read, Write, Edit and ListFiles work there without approval. Use paths
-   relative to it. Shell is PowerShell.
+   relative to it. Shell is Windows PowerShell 5.1. ${boxProgramsLine()}
 4. Anything outside the box, and anything that sends, deletes or spends, waits for the user's approval.
    Do not ask for it in words: make the call, and Halo puts the question to them.
    A refusal is final: report what was blocked and why. Never reach the same result another way.

@@ -152,7 +152,7 @@ export const PLANNING_TOOLS: Tool[] = [
       ctx.store.saveTodos(ctx.agentId, todos);
       ctx.emit({ type: 'todos', agentId: ctx.agentId, todos });
       const left = todos.filter((t) => t.status !== 'completed').length;
-      return { output: todos.length ? `The user sees the plan: ${left} of ${todos.length} left. Carry on with the next one.` : 'Cleared.' };
+      return { output: todos.length ? (left ? `The user sees the plan: ${left} of ${todos.length} left. Carry on with the next one.` : 'The user sees that every part is done.') : 'Cleared.' };
     },
   },
   {

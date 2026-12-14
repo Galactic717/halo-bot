@@ -20,6 +20,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
+import { findBoxPrograms } from '../host/box.ts';
 import { Store } from '../host/store.ts';
 import { Runner } from '../host/runner.ts';
 import type { ComputerPort } from '../host/tools.ts';
@@ -263,6 +264,8 @@ async function main() {
   const only = new Set(opt.only.split(',').map((s) => s.trim()).filter(Boolean));
   const cases = CASES.filter((c) => (only.size === 0 || only.has(c.id)) && (!opt.tag || c.tags?.includes(opt.tag)));
   const fixture = await startFixture();
+  // The app tells its bots what their box can run; a job run without that is a different, harder job.
+  console.log(`In the box: ${(await findBoxPrograms(mkdtempSync(join(tmpdir(), 'halo-job-probe-')))).join(', ') || 'PowerShell only'}`);
   console.log(`Halo Bot jobs — ${model} at ${opt.url} · profile ${opt.profile} · tools ${opt.tools} · ${cases.length} case(s) x${opt.repeat}\n`);
 
   const outcomes: Outcome[] = [];

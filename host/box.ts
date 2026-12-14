@@ -136,3 +136,26 @@ export async function verifyConfinement(dir: string, resourcesPath?: string): Pr
   if (out.includes('ESCAPED')) return { confined: false, detail: 'a write outside the box succeeded' };
   return { confined: false, detail: `the probe did not run: ${out.trim().slice(0, 160) || 'no output'}` };
 }
+
+/** Programs a bot reaches for out of habit, and whether its box has them. */
+const HABITS = ['python', 'node', 'git'];
+let inBox: string[] | null = null;
+
+/**
+ * Asks the box which of them start there. A program the user installed for themselves is usually out of
+ * reach, and a bot that does not know tried python, then python3, then py, on every job.
+ */
+export async function findBoxPrograms(dir: string, resourcesPath?: string): Promise<string[]> {
+  const helper = boxHelper(resourcesPath);
+  if (confinementProblem(dir, resourcesPath) || !helper) return [];
+  const probe = `foreach ($n in '${HABITS.join("','")}') { try { $null = & $n --version 2>$null; if ($LASTEXITCODE -eq 0) { "has:$n" } } catch { } }`;
+  const out = await new Promise<string>((resolve) => execFile(helper, ['--cwd', dir, '--timeout-ms', '20000', '--', probe], { windowsHide: true }, (_err, stdout) => resolve(stdout ?? '')));
+  return (inBox = HABITS.filter((name) => out.includes(`has:${name}`)));
+}
+
+/** One sentence for the prompt, once the box has been asked. */
+export function boxProgramsLine(found = inBox): string {
+  if (!found) return '';
+  const missing = HABITS.filter((name) => !found.includes(name));
+  return [found.length ? `It also has ${found.join(', ')}.` : '', missing.length ? `There is no ${missing.join(', no ')} in it: write PowerShell instead.` : ''].filter(Boolean).join(' ');
+}

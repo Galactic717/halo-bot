@@ -15,7 +15,7 @@ import { MCP_CATALOG } from '../host/catalog';
 import { parseMcpConfig } from '../host/plugins';
 import { forgetServerInfo, listModels, listModelsDetailed, rankModels, serverInfo } from '../host/provider';
 import { parseTrigger } from '../host/tools';
-import { verifyConfinement, type Confinement } from '../host/box';
+import { findBoxPrograms, verifyConfinement, type Confinement } from '../host/box';
 import type { Agent, ApprovalDecision, Channel, HaloEvent, Message, Routine, Settings } from '../host/types';
 import { initLog, log, logDir, recentLog } from '../host/log';
 import { readJson, writeJson } from '../host/files';
@@ -991,6 +991,7 @@ if (!app.requestSingleInstanceLock()) {
       confinement = result;
       log(result.confined ? 'info' : 'error', 'box.probe', { ...result });
       emit({ type: 'confinement', ...result });
+      if (result.confined) void findBoxPrograms(join(app.getPath('userData'), 'confinement-probe'), process.resourcesPath).then((found) => log('info', 'box.programs', { found: found.join(', ') }));
     });
     scheduler = new Scheduler(store, runner, emit);
     local = new LocalModelControl(store, emit, () => void checkProvider(true));
