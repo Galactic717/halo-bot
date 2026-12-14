@@ -78,3 +78,21 @@ Not planned: payments, voice, a hosted relay, reviving the Android port as a sep
 
 Every defect that was reproduced becomes a test that fails on the old code. Jobs are judged by the world
 they leave behind, on a live local model, repeated, with the failures printed.
+
+## State on 14 December 2026, version 0.2.0
+
+Done: the approval gate, turns that finish and can be corrected on the way, the background browser, the
+schedule, the window, files, the overview of work, local models, hosted connectors, the Telegram bridge.
+
+Measured: 208 tests, `verify` and `verify:browser` pass. Live jobs on Gemma 4 26B: 33 of 33 at 4.6 s a job
+(0.1.0: 33 of 33 at 8.1 s). Twenty bots of 3000 messages: first chat 0.36 s (was 2.3 s), switching 35 ms
+(was 1.6 s), a key under 8 ms (was 48 ms).
+
+Not tried for real: Telegram against Telegram itself (only a stand-in server), a full sign-in to a hosted
+connector (real servers answered and asked for one), the installer, and any model but Gemma 4 26B.
+
+Left:
+
+- Harder live jobs. Both versions do all eleven of today's, so they no longer tell versions apart.
+- README, SECURITY and TASKS still describe 0.1.0 outside the numbers; `verify:browser` is not in CI.
+- A look at the first-run setup with the model list in it, and the window at its smallest size.

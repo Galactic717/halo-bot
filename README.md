@@ -22,7 +22,7 @@ own. You give it a job — watch a page and tell me what moved, draft these emai
 and it does the job with tools and reports back. Anything that reaches past its box stops for you
 first, and the record of that decision is written before the action runs.
 
-> **What this build is.** Alpha 0.1.0, Windows desktop only, no installer release, no users yet. It
+> **What this build is.** Alpha 0.2.0, Windows desktop only, no installer release, no users yet. It
 > runs on your machine and has no account and no server. The model is either local — llama.cpp is the
 > one tested end to end, on Gemma 4 E4B and Gemma 4 26B-A4B; Ollama and LM Studio speak the same
 > protocol — or hosted through an OpenAI-compatible API, with OpenRouter's free models the ones tested. Bots work while the PC is on and Halo is in
@@ -172,7 +172,7 @@ OpenRouter and paste a key. Then **Ctrl+N**, name the bot, and give it a job:
 - `Run git status in D:\some\repo` — and watch it stop for approval, then read the row in **Settings → Activity**.
 - `Every weekday at nine, check that page and tell me only if it changed.` — then look under **Routines**.
 
-An installer: `npm run package` (writes `release/Halo Bot Setup 0.1.0.exe`; nothing is published).
+An installer: `npm run package` (writes `release/Halo Bot Setup 0.2.0.exe`; nothing is published).
 Hot reload: `npm run dev`.
 
 ## Staying in control
@@ -255,7 +255,7 @@ android/    the phone build, frozen at the 3 September runtime (see Android belo
 docs/       the reference teardowns, and the record of every pass over this code
 ```
 
-**Stack:** TypeScript · Electron 38 · React 19 · Vite · Kotlin · Jetpack Compose · Rust (one helper)
+**Stack:** TypeScript · Electron 45 · React 19 · Vite · Kotlin · Jetpack Compose · Rust (one helper)
 · Model Context Protocol · AG-UI. No database, no server, no framework in the runtime.
 
 ## Verification
@@ -263,7 +263,7 @@ docs/       the reference teardowns, and the record of every pass over this code
 | Command | What it checks |
 |---|---|
 | `npm run typecheck` | `tsc` across the desktop app and the shared runtime |
-| `npm test` | 78 tests on node's own runner, 12 of them against the real box. No framework, no fixtures |
+| `npm test` | 208 tests on node's own runner, 12 of them against the real box. No framework, no fixtures |
 | `npm run verify` | 29 checks driving the **real** runtime end to end, including a real job over both tool wires |
 | `node scripts/job.mts` | real jobs against a **live** model — see [What it does, measured](#what-it-does-measured) |
 | `cd android && ./gradlew :app:testDebugUnitTest` | 43 tests on the JVM, for the frozen port |
