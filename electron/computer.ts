@@ -729,7 +729,7 @@ export class Computer implements ComputerPort {
     browserSession.on('will-download', (_event, item) => {
       const dir = join(this.boxDirFor(agentId), 'downloads');
       mkdirSync(dir, { recursive: true });
-      const name = basename(item.getFilename()).replace(/[<>:"/\\|?*\p{Cc}]/gu, '_') || 'file';
+      const name = basename(item.getFilename()).replace(/[<>:"/\\|?*\p{Cc}]/gu, '_').replace(/^[._]+/, '') || 'file';
       let path = join(dir, name);
       for (let n = 2; existsSync(path); n++) path = join(dir, `${basename(name, extname(name))} (${n})${extname(name)}`);
       item.setSavePath(path);
