@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import type { Agent, Channel, Message, Routine, Settings, Todo, UsageRow } from './types.ts';
 import { forgetBox } from './box.ts';
 import { omit } from './omit.ts';
-import { readJson, readLines, writeFileSafe, writeJson } from './files.ts';
+import { readJson, readLastLines, readLines, writeFileSafe, writeJson } from './files.ts';
 import { log } from './log.ts';
 
 // ponytail: flat JSON + JSONL transcripts. One user, a few thousand messages.
@@ -349,6 +349,31 @@ export class Store {
       if (!oldest) return;
       this.transcripts.delete(oldest);
     }
+  }
+
+  /** The last `limit` messages, or the ones just before a message already shown. */
+  page(conversationId: string, limit: number, before?: string): { messages: Message[]; more: boolean } {
+    const all = this.transcript(conversationId);
+    const found = before ? all.findIndex((m) => m.id === before) : -1;
+    const end = found >= 0 ? found : all.length;
+    const start = Math.max(0, end - limit);
+    return { messages: all.slice(start, end), more: start > 0 };
+  }
+
+  /**
+   * The last thing said in a conversation, for the list beside it. Read from the end of the file: the
+   * list used to parse every conversation in full before the window showed anything.
+   */
+  lastMessage(conversationId: string): Message | undefined {
+    const worthShowing = (m: Message) => Boolean(m.text.trim()) && !m.event;
+    const open = this.transcripts.get(conversationId);
+    if (open) return open.findLast(worthShowing);
+    const path = this.transcriptPath(conversationId);
+    for (const size of [32_768, 1_048_576]) {
+      const last = readLastLines<Message | MessagePatch>(path, size).findLast((line): line is Message => !('patch' in line) && worthShowing(line));
+      if (last) return last;
+    }
+    return undefined;
   }
 
   appendMessage(msg: Message): Message {

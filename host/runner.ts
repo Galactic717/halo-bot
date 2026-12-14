@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { extname, join } from 'node:path';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { basename, extname, join } from 'node:path';
 import { runAgUi, type AgUiMessage } from './agui.ts';
 import { Approvals, type HeldCall } from './approvals.ts';
 import { AuditLog } from './audit.ts';
@@ -170,14 +170,14 @@ export class Runner implements RunnerPort {
     if (!channel) return undefined;
     const msg = this.say({ agentId: channelId, role: 'user', text, ...(attachments.length ? { attachments } : {}) });
     this.channelHops.set(channelId, 0);
-    for (const botId of this.addressedMembers(channel, text)) this.enqueue(botId, this.fromUser(text, attachments), channelId);
+    for (const botId of this.addressedMembers(channel, text)) this.enqueue(botId, this.fromUser(botId, text, attachments), channelId);
     return msg;
   }
 
   /** A message typed by the user. Sent while the bot is working, it reaches the bot before its next step. */
   submitUserMessage(agentId: string, text: string, attachments: NonNullable<Message['attachments']> = []): Message {
     const msg = this.say({ agentId, role: 'user', text, ...(attachments.length ? { attachments } : {}) });
-    this.enqueue(agentId, this.fromUser(text, attachments));
+    this.enqueue(agentId, this.fromUser(agentId, text, attachments));
     return msg;
   }
 
@@ -331,11 +331,28 @@ export class Runner implements RunnerPort {
     return msg;
   }
 
-  private fromUser(text: string, attachments: NonNullable<Message['attachments']>): QueueItem {
-    const pictures = attachments.filter((a) => IMAGE_TYPES[extname(a.path).toLowerCase()]);
-    const files = attachments.filter((a) => !pictures.includes(a));
-    const note = files.length ? `\n\n[The user attached: ${files.map((a) => a.path).join(', ')}]` : '';
-    return { kind: 'user', text: `${text}${note}`.trim(), images: pictures.map((a) => a.path) };
+  /**
+   * A message with what was attached to it. The files are copied into the bot's box: handing one over
+   * is the permission to read it, and the bot used to be given a path it then had to ask about.
+   */
+  private fromUser(agentId: string, text: string, attachments: NonNullable<Message['attachments']>): QueueItem {
+    const inbox = join(this.store.boxDir(agentId), 'inbox');
+    const given = attachments.flatMap((a) => {
+      try {
+        mkdirSync(inbox, { recursive: true });
+        const ext = extname(a.path);
+        const stem = basename(a.path, ext);
+        let name = `${stem}${ext}`;
+        for (let n = 2; existsSync(join(inbox, name)); n++) name = `${stem} (${n})${ext}`;
+        copyFileSync(a.path, join(inbox, name));
+        return [{ name, path: join(inbox, name) }];
+      } catch (error) {
+        log('warn', 'attachment.copy', { error: String(error) });
+        return [];
+      }
+    });
+    const note = given.length ? `\n\n[The user attached, now in your box: ${given.map((f) => `inbox/${f.name}`).join(', ')}]` : '';
+    return { kind: 'user', text: `${text}${note}`.trim(), images: given.map((f) => f.path).filter((p) => IMAGE_TYPES[extname(p).toLowerCase()]) };
   }
 
   /** @mentions pick the responders; with none, everyone in the room answers. */

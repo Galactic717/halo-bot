@@ -1,5 +1,5 @@
 // Reading and writing the files that hold somebody's work, without ever losing them to a bad moment.
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 
 /** An antivirus or an indexer holds a file for a few milliseconds; Windows reports that as one of these. */
 const BUSY = new Set(['EPERM', 'EBUSY', 'EACCES']);
@@ -64,4 +64,26 @@ export function readLines<T>(path: string): T[] {
     }
   }
   return out;
+}
+
+/** The whole lines in the last `size` bytes of a file, without reading the rest of it. */
+export function readLastLines<T>(path: string, size: number): T[] {
+  if (!existsSync(path)) return [];
+  const file = openSync(path, 'r');
+  try {
+    const total = fstatSync(file).size;
+    const tail = Buffer.alloc(Math.min(size, total));
+    readSync(file, tail, 0, tail.length, total - tail.length);
+    const lines = tail.toString('utf8').split('\n');
+    // The first one is most likely half of a line, unless this is the whole file.
+    return lines.slice(tail.length < total ? 1 : 0).flatMap((line) => {
+      try {
+        return line.trim() ? [JSON.parse(line) as T] : [];
+      } catch {
+        return [];
+      }
+    });
+  } finally {
+    closeSync(file);
+  }
 }
