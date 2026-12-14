@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Settings } from '../../host/types';
 import { CheckIcon, RefreshIcon } from './Icons';
+import { LocalModels } from './LocalModels';
 
 interface SetupProps {
   settings: Settings;
@@ -64,6 +65,15 @@ export function Setup({ settings, onSave, onDone }: SetupProps) {
 
   useEffect(() => {
     void scan();
+    // One started from here is the one that will be used.
+    return window.halo.onEvent((event) => {
+      if (event.type === 'settings' && event.settings.provider.model) {
+        const { baseUrl, apiKey, model } = event.settings.provider;
+        setManual({ baseUrl: '', apiKey: '', model: '' });
+        setChoice({ baseUrl, apiKey, model });
+        setFound((cur) => [{ label: 'Started here', baseUrl, models: [model] }, ...cur.filter((c) => c.baseUrl !== baseUrl)]);
+      }
+    });
   }, []);
 
   const finish = async (provider: { baseUrl: string; apiKey: string; model: string }) => {
@@ -88,9 +98,8 @@ export function Setup({ settings, onSave, onDone }: SetupProps) {
       <div className="setup__card">
         <h1>Set up Halo Bot</h1>
         <p className="setup__lead">
-          Halo runs your bots on a model on this machine (llama.cpp, Ollama, LM Studio) or on a hosted OpenAI-compatible
-          API — OpenRouter is the tested one. Small local models get a compact toolset and a short prompt so they can
-          still act. You can change this later in Settings.
+          Your bots need a model to think with. It can run on this computer, where nothing leaves it, or on a hosted
+          service. You can change this later in Settings.
         </p>
 
         <div className="section-header">
@@ -100,13 +109,10 @@ export function Setup({ settings, onSave, onDone }: SetupProps) {
           </button>
         </div>
 
-        {scanning && <p className="empty-note">Looking for a local model server…</p>}
-        {!scanning && found.length === 0 && (
-          <p className="empty-note">
-            Nothing local found. Start llama-server with --jinja (or Ollama, or LM Studio) and rescan, or use a hosted
-            model below.
-          </p>
-        )}
+        <LocalModels settings={settings} onSave={onSave} />
+
+        {scanning && <p className="empty-note">Looking for a model server that is already running…</p>}
+        {!scanning && found.length === 0 && <p className="empty-note">No model server is running. Start one above, or open Ollama or LM Studio and look again.</p>}
 
         {found.map((candidate) => (
           <div className="card setup__server" key={candidate.baseUrl}>
@@ -156,7 +162,8 @@ export function Setup({ settings, onSave, onDone }: SetupProps) {
               key={server.baseUrl}
               className="btn"
               data-variant={manual.baseUrl === server.baseUrl ? 'primary' : undefined}
-              onClick={() => setManual({ baseUrl: server.baseUrl, apiKey: manual.apiKey, model: server.hint })}
+              // Clicked again it closes, and the model found on this computer is the choice again.
+              onClick={() => setManual(manual.baseUrl === server.baseUrl ? { baseUrl: '', apiKey: '', model: '' } : { baseUrl: server.baseUrl, apiKey: '', model: server.hint })}
             >
               {server.label}
             </button>
@@ -192,8 +199,8 @@ export function Setup({ settings, onSave, onDone }: SetupProps) {
           <button
             className="btn"
             data-variant="primary"
-            disabled={testing || (!manual.model && !choice?.model)}
-            onClick={() => void finish(manual.model ? manual : choice!)}
+            disabled={testing || (!manual.baseUrl && !choice?.model)}
+            onClick={() => void finish(manual.baseUrl ? manual : choice!)}
           >
             {testing ? 'Checking…' : (
               <>

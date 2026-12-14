@@ -1,3 +1,5 @@
+import type { Launcher, ServerState } from './localserver.ts';
+
 export type AgentStatus = 'idle' | 'working' | 'waiting' | 'sleeping';
 
 export interface AgentAvatar {
@@ -372,6 +374,10 @@ export interface Settings {
    * trade than growing a connector per vendor. The key is sealed like the model key.
    */
   n8n: { enabled: boolean; baseUrl: string; apiKey: string };
+  /** A private Telegram bot of the user's, so the bots here can be reached from a phone. The token is sealed. */
+  telegram: { enabled: boolean; token: string };
+  /** The user's own llama.cpp launchers: where they are, and which one to bring back up with Halo. */
+  localModels: { dir: string; autoStart: boolean; last: string };
   /** Sidebar grouping; anything not listed here shows under the ungrouped bots. */
   sections: { id: string; name: string; agentIds: string[]; collapsed?: boolean }[];
   /** Installed MCP plugins; the shape matches McpServerSpec. */
@@ -386,6 +392,8 @@ export interface Settings {
     setup?: { key: string; label: string; hint?: string; placeholder?: string; flag?: string }[];
     /** Secrets, sealed with the OS keychain before they reach disk. */
     env?: Record<string, string>;
+    /** A hosted server's address. With one, command and args are not used. */
+    url?: string;
     /** Headers for a remote server, Authorization among them. Sealed the same way. */
     headers?: Record<string, string>;
     /** Non-secret answers appended to the command line. */
@@ -396,6 +404,38 @@ export interface Settings {
     source?: string;
     remote?: boolean;
   }[];
+}
+
+/** A file a bot has made or been given, by its path inside the box. */
+export interface BoxFile {
+  path: string;
+  size: number;
+  at: number;
+}
+
+export type BoxFileBody = { kind: 'text'; text: string; cut: boolean } | { kind: 'image'; dataUrl: string } | { kind: 'other' };
+
+/** The launchers Halo found and what has become of the one it started. */
+export interface LocalModels {
+  dir: string;
+  launchers: Launcher[];
+  freeVramMiB: number | null;
+  state: ServerState;
+}
+
+export interface PhoneStatus {
+  state: 'off' | 'connecting' | 'waiting_for_pairing' | 'connected' | 'error';
+  botUsername?: string;
+  pairingCode?: string;
+  pairedName?: string;
+  error?: string;
+}
+
+/** Everything going on, for one look at all the bots. */
+export interface WorkView {
+  running: { agentId: string; since: number; plan: Todo[]; tasks: { id: string; kind: string; description: string; seconds: number; steps: number }[] }[];
+  next: { routineId: string; agentId: string; name: string; at: number }[];
+  recent: { agentId: string; text: string; at: number; ok: boolean }[];
 }
 
 /** Everything the renderer needs on boot. */
@@ -413,9 +453,11 @@ export interface Snapshot {
 export type HaloEvent =
   | { type: 'agents'; agents: Agent[] }
   | { type: 'message'; message: Message }
-  | { type: 'message.patch'; agentId: string; messageId: string; text?: string; reactions?: string[] }
+  | { type: 'message.patch'; agentId: string; messageId: string; text?: string; reactions?: string[]; widget?: Widget }
   | { type: 'message.removed'; agentId: string; messageId: string }
   | { type: 'todos'; agentId: string; todos: Todo[] }
+  | { type: 'local'; state: ServerState }
+  | { type: 'phone'; status: PhoneStatus }
   /** The model's reasoning while it streams. Shown live, never stored. */
   | { type: 'thinking'; agentId: string; text: string }
   | { type: 'tool'; agentId: string; messageId: string; call: ToolCallRecord }

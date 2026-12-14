@@ -23,7 +23,7 @@ import { SkillStore } from './skills.ts';
 import type { Store } from './store.ts';
 import type { SubagentKind } from './subagents.ts';
 import { CORE_TOOL_NAMES, FIND_TOOL, TOOLS, TOOLS_BY_NAME, USE_TOOL, describeTriggers, findTools, type ComputerPort, type RunnerPort, type ToolContext, type ToolResult } from './tools.ts';
-import type { Agent, ApprovalDecision, ApprovalRequest, ApprovalSurface, AuditRow, Channel, HaloEvent, Message, SystemEvent, ToolCallRecord, Widget } from './types.ts';
+import type { Agent, ApprovalDecision, ApprovalRequest, ApprovalSurface, AuditRow, Channel, HaloEvent, Message, SystemEvent, ToolCallRecord, Widget, WorkView } from './types.ts';
 import { Workers, type TaskView } from './workers.ts';
 
 /** Why a turn runs: somebody wrote, something happened, or the user pressed Continue. */
@@ -102,6 +102,8 @@ export class Runner implements RunnerPort {
   /** What the user wrote while the bot was busy, read before its next step. */
   private inboxes = new Map<string, QueueItem[]>();
   private turns = new Map<string, Turn>();
+  /** How the latest turns ended, newest first, for the list of work. The chats hold the rest. */
+  private ended: WorkView['recent'] = [];
   private running = new Set<string>();
   private memories = new Map<string, MemoryStore>();
   private skillStores = new Map<string, SkillStore>();
@@ -154,6 +156,23 @@ export class Runner implements RunnerPort {
 
   pendingApprovals(): ApprovalRequest[] {
     return this.approvals.list();
+  }
+
+  /** What every bot is doing, what it finished, and what is about to start. */
+  overview(): WorkView {
+    const soon = Date.now() + 14 * 86_400_000;
+    return {
+      running: this.store.listAgents().flatMap(({ id }) => {
+        const tasks = this.workers.list(id).filter((t) => t.status === 'running');
+        const turns = [...this.turns.values()].filter((t) => t.agent.id === id);
+        return turns.length || tasks.length ? [{ agentId: id, since: Math.min(Date.now(), ...turns.map((t) => t.startedAt)), plan: this.store.todos(id), tasks }] : [];
+      }),
+      next: this.store
+        .listRoutines()
+        .flatMap((r) => (r.enabled && r.nextRunAt && r.nextRunAt < soon ? [{ routineId: r.id, agentId: r.agentId, name: r.name, at: r.nextRunAt }] : []))
+        .sort((a, b) => a.at - b.at),
+      recent: this.ended.filter((r) => this.store.getAgent(r.agentId)),
+    };
   }
 
   resolveApproval(id: string, decision: ApprovalDecision) {
@@ -441,6 +460,8 @@ export class Runner implements RunnerPort {
       this.turns.delete(key);
     }
     if (item.kind === 'user' && this.store.getAgent(agentId)) this.memory(agentId).queue({ user: item.text, assistant: turn.sent.join('\n') });
+    const summary = outcome.ok ? (turn.sent.at(-1) ?? '') : (outcome.note ?? '');
+    if (summary) this.ended = [{ agentId, text: summary.slice(0, 200), at: Date.now(), ok: outcome.ok }, ...this.ended].slice(0, 40);
     log(outcome.ok ? 'info' : 'warn', 'turn.done', { agentId, kind: item.kind, ms: Date.now() - turn.startedAt, ok: outcome.ok, sent: turn.sent.length });
     return outcome;
   }
@@ -595,7 +616,7 @@ export class Runner implements RunnerPort {
     }
     // The next tool card goes under this message, not above it.
     turn.activity = null;
-    if (this.store.getAgent(turn.agent.id)?.notifications) this.notify?.(turn.agent, message);
+    this.notify?.(this.store.getAgent(turn.agent.id) ?? turn.agent, message);
     if (turn.channelId) this.postToChannel(turn.channelId, turn.agent.id, text);
     return message;
   }

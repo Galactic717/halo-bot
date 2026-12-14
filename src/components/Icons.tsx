@@ -127,3 +127,15 @@ export const ChevronRightIcon = ({ size = 16 }: IconProps) => (
 export const ExternalLinkIcon = ({ size = 12 }: IconProps) => (
   <svg {...base(size)}><path d="M9.5 3.5H12.5V6.5M12.5 3.5 7.5 8.5M11 9.5v3h-8v-8h3" /></svg>
 );
+
+export const FileIcon = ({ size = 16 }: IconProps) => (
+  <svg {...base(size)}><path d="M4 2.5h5l3 3v8H4zM9 2.5v3h3" /></svg>
+);
+
+export const WorkIcon = ({ size = 16 }: IconProps) => (
+  <svg {...base(size)}><path d="M2 8h2.6l1.6-4.4 3 9 1.8-4.6H14" /></svg>
+);
+
+export const ChipIcon = ({ size = 16 }: IconProps) => (
+  <svg {...base(size)}><rect x="4" y="4" width="8" height="8" rx="1.4" /><path d="M6.4 1.8V4M9.6 1.8V4M6.4 12v2.2M9.6 12v2.2M1.8 6.4H4M1.8 9.6H4M12 6.4h2.2M12 9.6h2.2" /></svg>
+);

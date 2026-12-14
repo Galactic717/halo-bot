@@ -39,6 +39,7 @@ button {
 .app {
   display: grid;
   grid-template-columns: var(--sidebar-width) minmax(424px, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr);
   height: 100vh;
   background: var(--bg-base);
 }
@@ -123,6 +124,7 @@ button {
 }
 
 .agent-row {
+  flex: none;
   display: flex;
   align-items: center;
   gap: var(--space-3);
@@ -173,6 +175,7 @@ button {
 .agent-row__pending { color: var(--text-warning); }
 
 .agent-row__preview {
+  display: block;
   color: var(--text-secondary);
   font-size: var(--text-sm);
   white-space: nowrap;
@@ -337,7 +340,7 @@ button {
   padding-bottom: 2px;
 }
 
-.msg:hover .msg__meta { opacity: 1; }
+.msg:hover .msg__meta, .msg:focus-within .msg__meta { opacity: 1; }
 
 /* muted, centered line: permissions, routines, memory writes, handoffs */
 .system-event {
@@ -608,13 +611,14 @@ button {
 }
 
 .details__header {
-  height: var(--header-block);
+  min-height: var(--header-block);
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: var(--space-1);
-  padding: 0 var(--space-2);
+  /* Below the window's own buttons, which are drawn over the top right corner. */
+  padding: var(--titlebar-block) var(--space-3) 0;
   -webkit-app-region: drag;
-  padding-right: var(--window-controls-inset);
 }
 
 .details__header > * { -webkit-app-region: no-drag; }
@@ -1220,8 +1224,9 @@ button {
 .reaction-picker button:hover { background: var(--fill-ghost-hover); }
 
 /* command palette */
-.palette {
+.modal.palette {
   width: min(640px, 92vw);
+  height: auto;
   max-height: 70vh;
   margin-top: 8vh;
   align-self: flex-start;
@@ -1291,8 +1296,6 @@ button {
 .palette__time { color: var(--text-tertiary); font-size: var(--text-sm); }
 .palette__snippet { color: var(--text-secondary); font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .palette__snippet mark { background: var(--fill-accent-subtle); color: var(--text-primary); border-radius: 3px; }
-
-.modal-backdrop { align-items: flex-start; }
 
 .teach-btn { display: flex; align-items: center; gap: var(--space-2); white-space: nowrap; }
 .teach-btn[data-recording="true"] { background: var(--fill-danger-subtle); color: var(--text-danger); }
@@ -1409,11 +1412,12 @@ button {
 
 /* Banners stack instead of overlapping when more than one thing is wrong at once. */
 .banners {
-  position: fixed;
-  top: var(--titlebar-block);
-  left: var(--sidebar-width);
-  right: 0;
-  z-index: 30;
+  grid-column: 2 / -1;
+  grid-row: 1;
+  /* The window's own buttons are drawn over the top right corner. */
+  padding-right: var(--window-controls-inset);
+  background: color-mix(in srgb, var(--warning) 14%, var(--bg-base));
+  -webkit-app-region: no-drag;
 }
 
 .provider-banner {
@@ -1421,9 +1425,7 @@ button {
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-2) var(--space-4);
-  background: var(--fill-warning-subtle);
   color: var(--text-warning);
-  border-bottom: 1px solid var(--border-subtle);
   font-size: var(--text-sm);
 }
 

@@ -1,51 +1,51 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { REPLY_LANGUAGES } from '../../host/personas';
 import type { AuditRow, AuditVerdict, AutoReviewRule, Settings } from '../../host/types';
 import { CloseIcon, PlusIcon, RefreshIcon, TrashIcon } from './Icons';
+import { LocalModels } from './LocalModels';
+import { Phone } from './Phone';
+import { Dialog, NumberSetting, TextSetting } from './ui';
 
 interface SettingsModalProps {
   settings: Settings;
+  /** Which page to open on. */
+  initial?: Tab;
   onClose: () => void;
   onSave: (patch: Partial<Settings>) => Promise<void>;
 }
 
-type Tab = 'general' | 'model' | 'trail' | 'usage' | 'about';
+const TABS = { general: 'General', model: 'Model', phone: 'Phone', trail: 'Activity', usage: 'Usage', about: 'About' };
+type Tab = keyof typeof TABS;
 
-export function SettingsModal({ settings, onClose, onSave }: SettingsModalProps) {
-  const [tab, setTab] = useState<Tab>('general');
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+export function SettingsModal({ settings, initial = 'general', onClose, onSave }: SettingsModalProps) {
+  const [tab, setTab] = useState<Tab>(initial);
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" role="dialog" aria-label="Settings">
-        <nav className="modal__nav">
-          <button data-active={tab === 'general'} onClick={() => setTab('general')}>General</button>
-          <button data-active={tab === 'model'} onClick={() => setTab('model')}>Model</button>
-          <button data-active={tab === 'trail'} onClick={() => setTab('trail')}>Activity</button>
-          <button data-active={tab === 'usage'} onClick={() => setTab('usage')}>Usage</button>
-          <button data-active={tab === 'about'} onClick={() => setTab('about')}>About</button>
-        </nav>
-        <div className="modal__body">
-          <button className="icon-button modal__close" onClick={onClose} aria-label="Close">
-            <CloseIcon />
+    <Dialog label="Settings" onClose={onClose}>
+      <nav className="modal__nav">
+        {(Object.keys(TABS) as Tab[]).map((id) => (
+          <button key={id} data-active={tab === id} aria-current={tab === id ? 'page' : undefined} onClick={() => setTab(id)}>
+            {TABS[id]}
           </button>
-          {tab === 'general' && <General settings={settings} onSave={onSave} />}
-          {tab === 'model' && <Model settings={settings} onSave={onSave} />}
-          {tab === 'trail' && <Trail />}
-          {tab === 'usage' && <Usage />}
-          {tab === 'about' && <About />}
-        </div>
+        ))}
+      </nav>
+      <div className="modal__body">
+        <button className="icon-button modal__close" onClick={onClose} aria-label="Close">
+          <CloseIcon />
+        </button>
+        {tab === 'general' && <General settings={settings} onSave={onSave} />}
+        {tab === 'model' && <Model settings={settings} onSave={onSave} />}
+        {tab === 'phone' && <Phone settings={settings} onSave={onSave} />}
+        {tab === 'trail' && <Trail />}
+        {tab === 'usage' && <Usage />}
+        {tab === 'about' && <About />}
       </div>
-    </div>
+    </Dialog>
   );
 }
+
+/** Every zone this machine knows. A name typed by hand and misspelt used to be saved, and routines ran on it. */
+const ZONES = Intl.supportedValuesOf('timeZone');
 
 function General({ settings, onSave }: { settings: Settings; onSave: SettingsModalProps['onSave'] }) {
   const [ruleWhen, setRuleWhen] = useState('');
@@ -103,7 +103,12 @@ function General({ settings, onSave }: { settings: Settings; onSave: SettingsMod
             <div>Timezone</div>
             <div className="setting-row__desc">Used for routines and for telling the bot what time it is.</div>
           </div>
-          <input className="input" style={{ width: 200 }} value={settings.timezone} onChange={(e) => void onSave({ timezone: e.target.value })} />
+          <select className="input" style={{ width: 200 }} aria-label="Timezone" value={settings.timezone} onChange={(e) => void onSave({ timezone: e.target.value })}>
+            {!ZONES.includes(settings.timezone) && <option>{settings.timezone}</option>}
+            {ZONES.map((zone) => (
+              <option key={zone}>{zone}</option>
+            ))}
+          </select>
         </div>
 
         <div className="setting-row">
@@ -128,7 +133,7 @@ function General({ settings, onSave }: { settings: Settings; onSave: SettingsMod
             <div>Auto-review</div>
             <div className="setting-row__desc">Halo checks each action before it runs and asks you when it matters.</div>
           </div>
-          <button className="switch" data-on={settings.autoReview} aria-label="Auto-review" onClick={() => void onSave({ autoReview: !settings.autoReview })} />
+          <button className="switch" role="switch" aria-checked={settings.autoReview} data-on={settings.autoReview} aria-label="Auto-review" onClick={() => void onSave({ autoReview: !settings.autoReview })} />
         </div>
 
         <div className="setting-row">
@@ -174,6 +179,7 @@ function General({ settings, onSave }: { settings: Settings; onSave: SettingsMod
       <HiddenBots />
 
       <div className="section-label" style={{ marginTop: 24 }}>Automation</div>
+      <div className="card">
         <div className="setting-row">
           <div className="setting-row__text">
             <div>Connect n8n</div>
@@ -185,6 +191,8 @@ function General({ settings, onSave }: { settings: Settings; onSave: SettingsMod
           </div>
           <button
             className="switch"
+            role="switch"
+            aria-checked={settings.n8n?.enabled ?? false}
             data-on={settings.n8n?.enabled ?? false}
             aria-label="Connect n8n"
             onClick={() =>
@@ -204,12 +212,12 @@ function General({ settings, onSave }: { settings: Settings; onSave: SettingsMod
                 <div>Address</div>
                 <div className="setting-row__desc">Where n8n is, e.g. http://localhost:5678.</div>
               </div>
-              <input
-                className="input"
+              <TextSetting
                 style={{ width: 240 }}
                 value={settings.n8n.baseUrl}
                 placeholder="http://localhost:5678"
-                onChange={(e) => void onSave({ n8n: { ...settings.n8n, baseUrl: e.target.value } })}
+                aria-label="n8n address"
+                onSave={(baseUrl) => void onSave({ n8n: { ...settings.n8n, baseUrl } })}
               />
             </div>
             <div className="setting-row">
@@ -219,16 +227,17 @@ function General({ settings, onSave }: { settings: Settings; onSave: SettingsMod
                   n8n → Settings → n8n API → Create an API key. Sealed with the OS keychain before it reaches disk.
                 </div>
               </div>
-              <input
-                className="input"
+              <TextSetting
                 style={{ width: 240 }}
                 type="password"
                 value={settings.n8n.apiKey}
-                onChange={(e) => void onSave({ n8n: { ...settings.n8n, apiKey: e.target.value } })}
+                aria-label="n8n API key"
+                onSave={(apiKey) => void onSave({ n8n: { ...settings.n8n, apiKey } })}
               />
             </div>
           </>
         )}
+      </div>
 
       <div className="section-label" style={{ marginTop: 24 }}>Windows</div>
       <div className="card">
@@ -239,6 +248,8 @@ function General({ settings, onSave }: { settings: Settings; onSave: SettingsMod
           </div>
           <button
             className="switch"
+            role="switch"
+            aria-checked={settings.startAtLogin}
             data-on={settings.startAtLogin}
             aria-label="Start with Windows"
             onClick={() => void onSave({ startAtLogin: !settings.startAtLogin })}
@@ -251,6 +262,8 @@ function General({ settings, onSave }: { settings: Settings; onSave: SettingsMod
           </div>
           <button
             className="switch"
+            role="switch"
+            aria-checked={settings.minimizeToTray}
             data-on={settings.minimizeToTray}
             aria-label="Close to tray"
             onClick={() => void onSave({ minimizeToTray: !settings.minimizeToTray })}
@@ -268,13 +281,9 @@ function General({ settings, onSave }: { settings: Settings; onSave: SettingsMod
             <div className="setting-row__text">
               <div>{rule.when}</div>
               {/* What the rule actually covers, so a scoped one does not read as a blanket. */}
-              {(rule.commandPrefix || rule.surface) && (
-                <div className="setting-row__desc">
-                  {rule.commandPrefix ? `only commands starting "${rule.commandPrefix}"` : `only ${rule.surface?.replace(/_/g, ' ')}`}
-                </div>
-              )}
+              {ruleCovers(rule) && <div className="setting-row__desc">{ruleCovers(rule)}</div>}
             </div>
-            <span className="setting-row__desc">{rule.decision}</span>
+            <span className="setting-row__desc">{{ allow: 'Allowed', ask: 'Asks first', deny: 'Never' }[rule.decision]}</span>
             <button
               className="icon-button"
               aria-label="Delete rule"
@@ -299,6 +308,14 @@ function General({ settings, onSave }: { settings: Settings; onSave: SettingsMod
       </div>
     </>
   );
+}
+
+function ruleCovers(rule: AutoReviewRule): string {
+  if (rule.commandPrefix) return rule.commandExact ? `only the command “${rule.commandPrefix}”` : `only commands starting “${rule.commandPrefix}”`;
+  if (rule.folder) return `only in ${rule.folder}`;
+  if (rule.tool) return `only the tool ${rule.tool}`;
+  if (rule.host) return `only on ${rule.host}`;
+  return rule.surface ? `only ${rule.surface.replace(/_/g, ' ')}` : '';
 }
 
 function Model({ settings, onSave }: { settings: Settings; onSave: SettingsModalProps['onSave'] }) {
@@ -326,10 +343,13 @@ function Model({ settings, onSave }: { settings: Settings; onSave: SettingsModal
   return (
     <>
       <h2>Model</h2>
-      <div className="setting-row__desc" style={{ marginBottom: 16 }}>
-        Any OpenAI-compatible endpoint: llama.cpp, Ollama, LM Studio, OpenRouter, x.ai, DeepSeek. Tested end to end on
-        llama.cpp (Gemma 4 E4B) and OpenRouter.
-      </div>
+      <div className="section-label">On this computer</div>
+      <LocalModels settings={settings} onSave={onSave} />
+
+      <div className="section-label" style={{ marginTop: 24 }}>The server Halo talks to</div>
+      <p className="setting-row__desc settings__lead">
+        Starting a model above fills this in. Otherwise, any OpenAI-compatible address works: llama.cpp, Ollama, LM Studio, OpenRouter.
+      </p>
 
       <div className="field">
         <label>Base URL</label>
@@ -410,6 +430,8 @@ function Model({ settings, onSave }: { settings: Settings; onSave: SettingsModal
         </div>
         <button
           className="switch"
+          role="switch"
+          aria-checked={provider.vision}
           data-on={provider.vision}
           aria-label="Vision"
           onClick={() => commit({ vision: !provider.vision })}
@@ -440,30 +462,26 @@ function Model({ settings, onSave }: { settings: Settings; onSave: SettingsModal
       </div>
 
       <div className="field">
+        <label>Thinking</label>
+        <select className="input" aria-label="Thinking" value={provider.thinking} onChange={(e) => commit({ thinking: e.target.value as Settings['provider']['thinking'] })}>
+          <option value="auto">As the model is set up</option>
+          <option value="on">On: slower, better at hard work</option>
+          <option value="off">Off: quicker answers</option>
+        </select>
+      </div>
+
+      <div className="field">
         <label>Context budget (tokens)</label>
-        <input
-          className="input"
-          type="number"
-          min={2000}
-          step={1000}
-          value={provider.contextBudget}
-          onChange={(e) => commit({ contextBudget: Math.max(2000, Number(e.target.value)) })}
-        />
+        <NumberSetting value={provider.contextBudget} min={2000} max={2_000_000} empty={0} step={1000} placeholder="as much as the model holds" aria-label="Context budget" onSave={(contextBudget) => commit({ contextBudget })} />
         <div className="setting-row__desc">
-          When a conversation passes this, older turns are folded into a summary. Keep it under what your model can hold.
+          Past this, older turns are folded into a summary. Left empty, Halo asks the server how much the model holds.
         </div>
       </div>
 
       <div className="field">
         <label>Max tool steps per turn</label>
-        <input
-          className="input"
-          type="number"
-          min={1}
-          max={100}
-          value={provider.maxSteps}
-          onChange={(e) => commit({ maxSteps: Number(e.target.value) })}
-        />
+        <NumberSetting value={provider.maxSteps} min={1} max={300} aria-label="Max tool steps per turn" onSave={(maxSteps) => commit({ maxSteps })} />
+        <div className="setting-row__desc">At the limit a bot stops, says how far it got, and offers to carry on.</div>
       </div>
     </>
   );
@@ -484,15 +502,25 @@ function Trail() {
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState<string | null>(null);
 
+  const asked = useRef(0);
   const load = () => {
+    const ask = ++asked.current;
     void window.halo
       .audit({ limit: 300, ...(outcome ? { outcome } : {}), ...(query.trim() ? { query: query.trim() } : {}) })
-      .then(setRows);
-    void window.halo.auditSummary(7).then(setTotals);
-    void window.halo.auditVerify().then(setChain);
+      // The answer to the last question asked, whichever comes back first.
+      .then((found) => ask === asked.current && setRows(found));
   };
 
-  useEffect(load, [outcome, query]);
+  useEffect(() => {
+    const timer = setTimeout(load, 250);
+    return () => clearTimeout(timer);
+  }, [outcome, query]);
+
+  // Once: checking the whole chain reads the whole file.
+  useEffect(() => {
+    void window.halo.auditSummary(7).then(setTotals);
+    void window.halo.auditVerify().then(setChain);
+  }, []);
 
   return (
     <>

@@ -39,6 +39,8 @@ export const DEFAULT_SETTINGS: Settings = {
   rules: [],
   webSearch: { enabled: true, endpoint: '' },
   n8n: { enabled: false, baseUrl: 'http://localhost:5678', apiKey: '' },
+  telegram: { enabled: false, token: '' },
+  localModels: { dir: '', autoStart: false, last: '' },
   plugins: [],
   sections: [],
 };
@@ -99,6 +101,8 @@ export class Store {
       ...stored,
       provider: { ...DEFAULT_SETTINGS.provider, ...stored.provider },
       n8n: { ...DEFAULT_SETTINGS.n8n, ...stored.n8n },
+      telegram: { ...DEFAULT_SETTINGS.telegram, ...stored.telegram },
+      localModels: { ...DEFAULT_SETTINGS.localModels, ...stored.localModels },
       webSearch: { enabled: stored.webSearch?.enabled ?? true, endpoint: /duckduckgo\.com/.test(stored.webSearch?.endpoint ?? '') ? '' : (stored.webSearch?.endpoint ?? '') },
       rules: stored.rules ?? [],
       plugins: stored.plugins ?? [],
@@ -136,6 +140,8 @@ export class Store {
       ...next,
       provider: { ...this.settings.provider, ...(next.provider ?? {}) },
       n8n: { ...this.settings.n8n, ...(next.n8n ?? {}) },
+      telegram: { ...this.settings.telegram, ...(next.telegram ?? {}) },
+      localModels: { ...this.settings.localModels, ...(next.localModels ?? {}) },
     };
     writeJson(this.settingsPath, this.seal(this.settings));
     return this.settings;
@@ -149,6 +155,7 @@ export class Store {
       ...settings,
       provider: { ...settings.provider, apiKey: fn(settings.provider.apiKey, 'provider') },
       n8n: { ...settings.n8n, apiKey: fn(settings.n8n.apiKey, 'n8n') },
+      telegram: { ...settings.telegram, token: fn(settings.telegram.token, 'telegram') },
       plugins: settings.plugins.map((plugin) => ({
         ...plugin,
         ...(plugin.env ? { env: mapAll(plugin.env, `plugin.${plugin.id}`) } : {}),
