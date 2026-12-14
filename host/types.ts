@@ -144,7 +144,9 @@ export type ApprovalSurface =
    * reach every service the user connected to it. Borrowing `external_shell` would have made the
    * approval card say "run a command on your computer", which is not what is being approved.
    */
-  | 'automation';
+  | 'automation'
+  /** A tool of an installed plugin, acting on a service the user connected. */
+  | 'plugin';
 
 export interface ApprovalRequest {
   id: string;
@@ -161,9 +163,17 @@ export interface ApprovalRequest {
   command?: string;
   /** What the action does, so the card can say it and a remembered rule can name it. */
   intent?: string;
+  /** The file or folder on the user's machine, when there is one. "Always" is scoped to its folder. */
+  path?: string;
+  /** The tool that asked, for a remembered rule about a plugin's tool. */
+  tool?: string;
 }
 
-export type ApprovalDecision = 'always' | 'once' | 'never';
+/**
+ * always and never are remembered as a rule; once and no answer only this request.
+ * stopped is the user pressing Stop while the card was up: not an opinion about the action.
+ */
+export type ApprovalDecision = 'always' | 'once' | 'no' | 'never' | 'stopped';
 
 export type RoutineTrigger =
   | { kind: 'interval'; everyMinutes: number }
@@ -226,6 +236,12 @@ export interface AutoReviewRule {
    * anything; a prefix keeps the permission to the shape of command that was actually approved.
    */
   commandPrefix?: string;
+  /** The rule covers this very command and nothing that merely starts like it. */
+  commandExact?: boolean;
+  /** Narrows the rule to files in this folder and below. */
+  folder?: string;
+  /** Narrows the rule to one tool by name; what "Always allow" writes for a plugin's tool. */
+  tool?: string;
   /**
    * A rule written as an expression instead of as fields.
    *
@@ -242,7 +258,7 @@ export interface AuditRow {
   agentId: string;
   agentName: string;
   tool: string;
-  surface: ApprovalSurface | 'plugin';
+  surface: ApprovalSurface;
   intent?: string;
   summary: string;
   detail: string;

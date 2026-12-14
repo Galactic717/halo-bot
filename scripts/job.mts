@@ -96,7 +96,7 @@ function textBrowser(): ComputerPort {
       const page = at(agentId);
       return [`page ${page.url}`, ...page.links.map((l, i) => `e${i + 1} link "${l}"`), pageText(page.html)].join('\n');
     },
-    describeRef: () => undefined,
+    describeTarget: async () => undefined,
   };
 }
 

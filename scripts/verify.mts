@@ -136,7 +136,7 @@ function stubComputer(): ComputerPort {
     readPage: async () => 'a page',
     screenshot: async () => '',
     snapshot: async () => 'e1 button "Send"',
-    describeRef: () => ({ role: 'button', name: 'Send' }),
+    describeTarget: async () => ({ role: 'button', name: 'Send' }),
   };
 }
 

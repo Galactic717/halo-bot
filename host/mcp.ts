@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ToolSchema } from './provider.ts';
 import { log } from './log.ts';
+import { pluginOnlyReads, type ToolHints } from './risk.ts';
 
 /** A value the user supplies when installing, either as an env var or as a command argument. */
 export interface McpField {
@@ -80,6 +81,8 @@ interface McpTool {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  /** The server's own hints about what the tool does. */
+  annotations?: ToolHints;
 }
 
 interface Pending {
@@ -316,6 +319,17 @@ export class McpManager {
 
   isPluginTool(name: string): boolean {
     return name.startsWith(TOOL_PREFIX);
+  }
+
+  /** The plugin and tool behind a namespaced name, and whether the call only looks something up. */
+  describe(name: string): { plugin: string; tool: string; readOnly: boolean } | undefined {
+    for (const spec of this.getSpecs()) {
+      const prefix = `${TOOL_PREFIX}${spec.id}__`.replace(/[^a-zA-Z0-9_]/g, '_');
+      if (!name.startsWith(prefix)) continue;
+      const tool = this.clients.get(spec.id)?.tools.find((t) => `${prefix}${t.name}`.replace(/[^a-zA-Z0-9_]/g, '_') === name);
+      if (tool) return { plugin: spec.name, tool: tool.name, readOnly: pluginOnlyReads(tool.name, tool.annotations) };
+    }
+    return undefined;
   }
 
   /**

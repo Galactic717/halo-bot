@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import type { ComputerPort } from '../host/tools';
 import { describeTrace, drainRecorder, injectRecorder, parseRecordedLine, type TeachEvent } from './teach';
 import type { ControlState, HaloEvent } from '../host/types';
+import type { PageControl } from '../host/risk';
 
 /**
  * A refusal because a person is driving. Distinct from a failure, so the bot can be told to wait
@@ -495,16 +496,46 @@ export class Computer implements ComputerPort {
   }
 
   /**
-   * What a ref points at, or undefined.
+   * What an action is about to land on, read off the page at the moment of asking.
    *
    * Undefined rather than a throw, because the approval gate still has to run on an action whose
    * element could not be identified: a rule written about a page the bot has not snapshotted should
-   * still be able to refuse it.
+   * still be able to refuse it. Looked up live rather than from the snapshot, so a button that was
+   * relabelled since is judged by what it says now.
    */
-  describeRef(agentId: string, ref: string): { role: string; name: string } | undefined {
-    const entry = this.snapshots.get(agentId);
-    const element = entry?.elements.get(ref);
-    return element ? { role: element.role, name: element.name } : undefined;
+  async describeTarget(agentId: string, target: { ref?: string; selector?: string }): Promise<PageControl | undefined> {
+    const known = target.ref ? this.snapshots.get(agentId)?.elements.get(target.ref) : undefined;
+    const selector = known?.selector ?? target.selector ?? '';
+    if (target.ref && !known) return undefined;
+    const script = `(() => {
+      const clean = (s) => (s || '').replace(/\\s+/g, ' ').trim();
+      const label = (n) => n ? clean(n.getAttribute('aria-label') || n.innerText || n.value || n.getAttribute('title') || '') : '';
+      const want = ${JSON.stringify(selector)};
+      let el = null;
+      try { el = want ? document.querySelector(want) : document.activeElement; } catch (e) { el = null; }
+      if (!el || el === document.body) return null;
+      const form = el.closest('form');
+      const submit = form && form.querySelector('button[type=submit], input[type=submit], button:not([type])');
+      const type = (el.getAttribute('type') || '').toLowerCase();
+      const search = type === 'search' || el.getAttribute('role') === 'searchbox' || !!(el.closest('[role=search]'))
+        || /^(q|query|search|s)$/i.test(el.getAttribute('name') || '') || /search|пошук|поиск/i.test((el.getAttribute('placeholder') || '') + ' ' + (el.getAttribute('aria-label') || ''));
+      const tag = el.tagName.toLowerCase();
+      const button = tag === 'button' || tag === 'summary' || ['submit', 'button', 'image', 'reset'].includes(type);
+      const role = el.getAttribute('role') || (button ? 'button' : tag === 'a' ? 'link' : tag === 'input' || tag === 'textarea' || el.isContentEditable ? 'textbox' : 'generic');
+      return { role, name: label(el).slice(0, 120), search, submits: label(submit).slice(0, 120), composer: tag === 'textarea' || el.isContentEditable === true };
+    })()`;
+    let seen: PageControl | null = null;
+    try {
+      seen = (await this.screen(agentId).view.webContents.executeJavaScript(script, true)) as PageControl | null;
+    } catch {
+      /* the page is mid-navigation; fall back to what the snapshot said */
+    }
+    if (!seen) {
+      if (known) return { role: known.role, name: known.name };
+      // Not a selector at all: the click will look for a control with this text, so judge the text.
+      return target.selector ? { role: '', name: target.selector.replace(/^["']|["']$/g, '') } : undefined;
+    }
+    return known ? { ...seen, role: known.role, name: seen.name || known.name } : seen;
   }
 
   // ---------------------------------------------------------------- teaching

@@ -6,7 +6,9 @@ import { SkillStore } from './skills.ts';
 import { runShell } from './tools.ts';
 import { chat, classifyProviderError, describeFailure, isLocalKind, providerFor, providerKind, ProviderError, type ChatMessage, type ChatResult, type ToolSchema } from './provider.ts';
 import { buildCompactPrompt, buildSystemPrompt, REPLY_REMINDER } from './prompt.ts';
-import { decideDetailed, reviewWithModel, summarize, type Verdict } from './policy.ts';
+import { decideDetailed, reviewWithModel, summarize, type ActionSummary, type Verdict } from './policy.ts';
+import { approvalScope } from './commands.ts';
+import { browserCommits } from './risk.ts';
 import { AuditLog } from './audit.ts';
 import { runAgUi, type AgUiMessage } from './agui.ts';
 import { CORE_TOOL_NAMES, FIND_TOOL, TOOLS, TOOLS_BY_NAME, USE_TOOL, describeTriggers, findTools, type ComputerPort, type RunnerPort, type Tool, type ToolContext } from './tools.ts';
@@ -19,7 +21,7 @@ import { McpManager } from './mcp.ts';
 import { SUBAGENT_TOOLS, subagentSystemPrompt } from './subagents.ts';
 import type { Store } from './store.ts';
 import { log } from './log.ts';
-import type { Agent, ApprovalDecision, ApprovalRequest, AuditRow, Channel, HaloEvent, Message, SystemEvent, ToolCallRecord, Widget } from './types.ts';
+import type { Agent, ApprovalDecision, ApprovalRequest, AuditRow, AutoReviewRule, Channel, HaloEvent, Message, SystemEvent, ToolCallRecord, Widget } from './types.ts';
 
 const HISTORY_LIMIT = 80;
 
@@ -212,7 +214,7 @@ export class Runner implements RunnerPort {
     for (const [id, pending] of [...this.approvals]) {
       if (pending.request.agentId !== agentId) continue;
       this.approvals.delete(id);
-      pending.resolve('never');
+      pending.resolve('stopped');
       this.emitEvent({ type: 'approval.resolved', id, approved: false });
     }
     for (const [key, controller] of this.aborts) {
@@ -231,33 +233,33 @@ export class Runner implements RunnerPort {
     this.approvals.delete(id);
     if (decision === 'always' || decision === 'never') this.rememberDecision(pending.request, decision);
     pending.resolve(decision);
-    this.emitEvent({ type: 'approval.resolved', id, approved: decision !== 'never' });
+    this.emitEvent({ type: 'approval.resolved', id, approved: decision === 'always' || decision === 'once' });
   }
 
   /**
    * "Always allow" and "Never" are sticky, and scoped to the action that was in front of the user.
    *
-   * The old version wrote a rule from the approval line alone, and every ExternalShell approval
-   * carried the same line — "Run a command on your computer" — so one "Always allow" matched every
-   * later command word for word and became standing permission to run anything on the machine. The
-   * rule now carries the surface, the intent, and for a shell the first words of the command, so
-   * approving `git status` grants `git`, not the shell.
+   * The card says what the scope is before the button is pressed, from the same function that writes
+   * the rule here (approvalScope). Rules used to be matched on the words of the approval line: saying
+   * no to reading one file refused every file from then on, and yes to one was yes to all.
    */
-  private rememberDecision(request: ApprovalRequest, decision: ApprovalDecision) {
+  private rememberDecision(request: ApprovalRequest, decision: 'always' | 'never') {
+    const scope = approvalScope(request);
+    if (scope.kind === 'none') return;
     const settings = this.store.getSettings();
-    const rule = {
+    const rule: AutoReviewRule = {
       id: randomUUID(),
       when: request.summary,
-      decision: decision === 'always' ? ('allow' as const) : ('deny' as const),
+      decision: decision === 'always' ? 'allow' : 'deny',
       surface: request.surface,
-      ...(request.intent ? { intent: request.intent } : {}),
-      ...(request.command ? { commandPrefix: commandPrefixOf(request.command) } : {}),
+      ...(scope.kind === 'command' ? { commandPrefix: scope.text, ...(scope.exact ? { commandExact: true } : {}) } : {}),
+      ...(scope.kind === 'folder' ? { folder: scope.path } : {}),
+      ...(scope.kind === 'tool' ? { tool: scope.tool } : {}),
     };
-    const already = settings.rules.some(
-      (r) => r.surface === rule.surface && r.commandPrefix === rule.commandPrefix && (r.commandPrefix ? true : r.when === rule.when),
-    );
-    if (already) return;
-    this.store.saveSettings({ rules: [...settings.rules, rule] });
+    const same = (r: AutoReviewRule) =>
+      r.surface === rule.surface && r.commandPrefix === rule.commandPrefix && r.folder === rule.folder && r.tool === rule.tool;
+    // Changing one's mind replaces the old answer instead of leaving both in the list.
+    this.store.saveSettings({ rules: [...settings.rules.filter((r) => !same(r)), rule] });
     this.emitEvent({ type: 'settings', settings: this.store.getSettings() });
   }
 
@@ -1105,24 +1107,16 @@ export class Runner implements RunnerPort {
    */
   private async gate(
     agentId: string,
-    tool: Tool,
+    tool: { surface?: Tool['surface']; schema: { name: string } },
     args: Record<string, unknown>,
     signal: AbortSignal,
     onNote?: (note: string) => void,
   ): Promise<{ allowed: true } | { allowed: false; error: string; output: string }> {
     if (!tool.surface) return { allowed: true };
+    const surface = tool.surface;
 
     const settings = this.store.getSettings();
-    const action = summarize(tool.schema.name, args, this.store.boxDir(agentId));
-    // A click names a ref; the card and the trail should say what that ref is, resolved from the
-    // page this process looked at rather than from whatever the model called it.
-    if (tool.schema.name === 'Browser' && typeof args.ref === 'string') {
-      const element = this.computer.describeRef(agentId, args.ref);
-      if (element) {
-        action.element = element;
-        action.summary = `${action.summary} — ${element.role} "${element.name}"`;
-      }
-    }
+    const action = await this.describeAction(agentId, tool.schema.name, args);
     // A broken rule fails closed by design; it must not do so silently, or somebody's typo becomes a
     // bot that refuses everything for a week with nothing saying why.
     const broken: string[] = [];
@@ -1185,29 +1179,37 @@ export class Runner implements RunnerPort {
       this.setStatus(agentId, 'waiting', action.summary);
       const decision = await this.ask({
         agentId,
-        surface: tool.surface,
+        surface,
+        tool: tool.schema.name,
         summary: action.summary,
         detail: action.detail,
         reason: verdict.reason,
         ...(action.command ? { command: action.command } : {}),
+        // A command's folder is only where it starts; it is not what the permission is about.
+        ...(action.path && !action.command ? { path: action.path } : {}),
         ...(action.intent ? { intent: action.intent } : {}),
       });
       this.setStatus(agentId, prior);
-      if (decision === 'never') {
-        this.record(agentId, tool.schema.name, tool.surface, action, 'refused', { source: 'user', matched: 'declined' });
+      if (decision !== 'always' && decision !== 'once') {
+        this.record(agentId, tool.schema.name, surface, action, 'refused', { source: 'user', matched: decision === 'stopped' ? 'stopped' : 'declined' });
         return {
           allowed: false,
-          error: 'user declined',
-          output: 'The user declined this and asked not to be asked again. Find another way, or tell them what is blocked.',
+          error: decision === 'stopped' ? 'stopped' : 'user declined',
+          output:
+            decision === 'stopped'
+              ? 'The user stopped you before answering this.'
+              : decision === 'never'
+                ? 'The user declined this and asked never to be asked about it again. Do not look for another route to the same result; tell them what is blocked.'
+                : 'The user said no to this one action. Do not look for another route to the same result; carry on with what does not need it, or ask what they would prefer.',
         };
       }
       if (decision === 'always') {
-        this.systemEvent(agentId, {
-          kind: 'permission',
-          label: `${this.store.getAgent(agentId)?.name ?? 'This bot'} can ${permissionPhrase(tool.surface)}${
-            action.command ? ` starting "${commandPrefixOf(action.command)}"` : ''
-          }.`,
-        });
+        const scope = approvalScope({ ...action, tool: tool.schema.name });
+        const limit =
+          scope.kind === 'command' ? `${scope.exact ? 'this one' : 'starting'} "${scope.text.slice(0, 80)}"` : scope.kind === 'folder' ? `in ${scope.path}` : '';
+        if (scope.kind !== 'none') {
+          this.systemEvent(agentId, { kind: 'permission', label: `Bots can now ${permissionPhrase(surface)}${limit ? ` — ${limit}` : ''}.` });
+        }
       }
       this.record(agentId, tool.schema.name, tool.surface, action, 'allowed', { source: 'user', matched: decision });
       return { allowed: true };
@@ -1215,6 +1217,38 @@ export class Runner implements RunnerPort {
 
     this.record(agentId, tool.schema.name, tool.surface, action, 'allowed', verdict);
     return { allowed: true };
+  }
+
+  /**
+   * What a call would do, in the words the rules, the card and the trail share.
+   *
+   * A click names a ref and a plugin call names a function; neither says what will happen. The control
+   * is read off the page and the plugin's tool off its server, so "Buy now" is judged as a purchase
+   * whatever the model called it.
+   */
+  private async describeAction(agentId: string, name: string, args: Record<string, unknown>): Promise<ActionSummary> {
+    if (this.mcp?.isPluginTool(name)) {
+      const about = this.mcp.describe(name);
+      return {
+        summary: about ? `${about.plugin}: ${about.tool}` : `Plugin call ${name}`,
+        detail: JSON.stringify(redactArgs(args), null, 1).slice(0, 4000),
+        intent: about?.readOnly ? 'plugin_read' : 'plugin_call',
+        tool: name,
+      };
+    }
+    const action = summarize(name, args, this.store.boxDir(agentId));
+    if (name !== 'Browser' || (args.action !== 'click' && args.action !== 'press')) return action;
+    const control = await this.computer.describeTarget(agentId, {
+      ...(typeof args.ref === 'string' && args.ref.trim() ? { ref: args.ref.trim() } : {}),
+      ...(args.action === 'click' && typeof args.selector === 'string' ? { selector: args.selector } : {}),
+    });
+    if (!control) return action;
+    if (control.name) {
+      action.element = { role: control.role, name: control.name };
+      action.summary = `${action.summary} — ${control.role || 'control'} "${control.name}"`;
+    }
+    if (browserCommits(String(args.action), String(args.key ?? 'Enter'), control)) action.intent = 'commit';
+    return action;
   }
 
   private async executeTool(
@@ -1283,17 +1317,21 @@ export class Runner implements RunnerPort {
         return this.executeTool(ctx, ensureActivity, { ...call, name, args }, transcriptId);
       }
       if (this.mcp?.isPluginTool(call.name)) {
-        // A plugin reaches somebody else's service with the user's credentials, so it belongs on the
-        // trail beside everything else even though there is no local policy to decide it against.
-        const plugin = { summary: `Plugin call ${call.name}`, detail: JSON.stringify(redactArgs(call.args)).slice(0, 800), intent: 'plugin_call' };
-        this.record(ctx.agentId, call.name, 'plugin', plugin, 'allowed', { source: 'plugin' });
+        // A plugin reaches somebody else's service with the user's credentials: lookups pass, anything
+        // that changes something there stops for the user like every other action of that kind.
+        const gate = await this.gate(ctx.agentId, { surface: 'plugin', schema: { name: call.name } }, call.args, ctx.signal, (note) => attach({ result: note }));
+        if (!gate.allowed) {
+          attach({ status: 'denied', endedAt: Date.now(), error: gate.error });
+          return { output: gate.output };
+        }
         try {
           const output = await this.mcp.call(call.name, call.args);
           attach({ status: 'done', endedAt: Date.now(), result: output.slice(0, 4000) });
           return { output };
         } catch (error) {
           const message = String((error as Error)?.message ?? error);
-          this.record(ctx.agentId, call.name, 'plugin', plugin, 'failed', { source: 'plugin' }, { failure: message });
+          const action = await this.describeAction(ctx.agentId, call.name, call.args);
+          this.record(ctx.agentId, call.name, 'plugin', action, 'failed', { source: 'attempt' }, { failure: message });
           attach({ status: 'error', endedAt: Date.now(), error: message });
           return { output: `Plugin call failed: ${message}` };
         }
@@ -1445,6 +1483,8 @@ function approvalQuestion(surface: ApprovalRequest['surface'], agentName: string
       return `Allow ${agentName} to run this command?`;
     case 'automation':
       return `Allow ${agentName} to change your automations?`;
+    case 'plugin':
+      return `Allow ${agentName} to do this in a service you connected?`;
     default:
       return `Allow ${agentName} to make this change?`;
   }
@@ -1460,27 +1500,12 @@ function permissionPhrase(surface: ApprovalRequest['surface']): string {
       return 'write files onto your computer';
     case 'automation':
       return 'change and run your automations';
+    case 'plugin':
+      return 'use this plugin tool without asking';
     default:
       return 'do this without asking';
   }
 }
-
-/**
- * How much of a command a remembered "Always allow" covers.
- *
- * The executable and its first subcommand: `git push` rather than `git`, so approving a push does
- * not also approve `git config --global`; and `git` alone when there is no subcommand. Long enough
- * to be a decision about something, short enough that the rule is still useful the second time.
- */
-export function commandPrefixOf(command: string): string {
-  const words = command.trim().split(/\s+/).filter(Boolean);
-  const head = words[0] ?? '';
-  const second = words[1] ?? '';
-  // A flag or a path is not a subcommand; those change every run and would make the rule fire once.
-  const takesSecond = second && !second.startsWith('-') && !/[\\/:]/.test(second) && /^[\w.-]+$/.test(second);
-  return (takesSecond ? `${head} ${second}` : head).toLowerCase();
-}
-
 
 const MAX_CHANNEL_HOPS = 3;
 

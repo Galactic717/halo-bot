@@ -421,6 +421,8 @@ button {
 
 .approval-dock__disclosure:hover { color: var(--text-secondary); }
 .approval-dock__actions { display: flex; gap: var(--space-2); margin-top: var(--space-2); }
+.approval-dock__standing { display: flex; gap: var(--space-1); margin-left: auto; }
+.approval-dock__count { margin-left: auto; color: var(--text-tertiary); font-size: var(--text-sm); font-weight: var(--weight-medium); }
 
 .reactions { display: flex; gap: 4px; }
 .reaction {
@@ -530,6 +532,8 @@ button {
 .btn[data-variant="accent"] { background: var(--accent); color: #fff; }
 .btn[data-variant="accent"]:hover { background: var(--accent-hover); }
 .btn[data-variant="danger"] { background: var(--fill-danger-subtle); color: var(--text-danger); }
+.btn[data-variant="quiet"] { background: transparent; color: var(--text-secondary); }
+.btn[data-variant="quiet"]:hover { background: var(--fill-secondary); color: var(--text-primary); }
 .btn:disabled { opacity: 0.5; cursor: default; }
 
 /* --------------------------------------------------------------- composer */

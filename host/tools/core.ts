@@ -8,6 +8,7 @@ import type { Agent, ApprovalDecision, ApprovalRequest, HaloEvent, Message, Syst
 import type { ToolSchema } from '../provider.ts';
 import type { MemoryStore } from '../memory.ts';
 import type { SkillStore } from '../skills.ts';
+import type { PageControl } from '../risk.ts';
 // Type-only on the way back (scheduler imports Runner as a type), so this is not a runtime cycle.
 import type { Widget } from '../types.ts';
 
@@ -21,8 +22,11 @@ export interface ComputerPort {
   screenshot(agentId: string): Promise<string>;
   /** The page's controls, each with an opaque ref this process resolves later. */
   snapshot(agentId: string): Promise<string>;
-  /** What a ref points at, for the approval card and the audit row. Undefined when it does not resolve. */
-  describeRef(agentId: string, ref: string): { role: string; name: string } | undefined;
+  /**
+   * The control an action is about to land on — a ref, a selector, or what has the keyboard — read off
+   * the page itself, for the approval card and the trail. Undefined when there is no such control.
+   */
+  describeTarget(agentId: string, target: { ref?: string; selector?: string }): Promise<PageControl | undefined>;
 }
 
 export interface RunnerPort {

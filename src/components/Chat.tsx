@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import type { Agent, ApprovalRequest, Channel, Message, ToolCallRecord, Widget } from '../../host/types';
+import type { Agent, ApprovalDecision, ApprovalRequest, Channel, Message, ToolCallRecord, Widget } from '../../host/types';
+import { approvalScope, type ApprovalScope } from '../../host/commands';
 import { Avatar } from './Avatar';
 import {
   ArrowUpIcon,
@@ -177,7 +178,7 @@ export function Chat({
         </div>
       </div>
 
-      {approvals.length > 0 && <ApprovalDock approval={approvals[0]!} />}
+      {approvals.length > 0 && <ApprovalDock key={approvals[0]!.id} approval={approvals[0]!} waiting={approvals.length} />}
 
       <Composer agentName={title} working={working} onSend={onSend} onStop={onStop} draft={draft} onDraftUsed={onDraftUsed} />
     </div>
@@ -478,21 +479,27 @@ function WidgetCard({
   );
 }
 
-/** Mirrors commandPrefixOf in the runner: the executable and its subcommand, and nothing more. */
-function prefixOf(command: string): string {
-  const words = command.trim().split(/\s+/).filter(Boolean);
-  const head = words[0] ?? '';
-  const second = words[1] ?? '';
-  const takesSecond = second && !second.startsWith('-') && !/[\\/:]/.test(second) && /^[\w.-]+$/.test(second);
-  return (takesSecond ? `${head} ${second}` : head).toLowerCase();
+/** What "Always" would remember, in the words of the rule it writes. */
+function scopeSentence(scope: ApprovalScope): string {
+  switch (scope.kind) {
+    case 'command':
+      return scope.exact ? 'Always and Never cover this exact command, for every bot.' : `Always and Never cover commands starting “${scope.text}”, for every bot.`;
+    case 'folder':
+      return `Always and Never cover files in ${scope.path}, for every bot.`;
+    case 'tool':
+      return 'Always and Never cover this one tool, for every bot.';
+    default:
+      return 'This is asked every time.';
+  }
 }
 
 /** Docked above the composer, like the original's permission bar. */
-function ApprovalDock({ approval }: { approval: ApprovalRequest }) {
+function ApprovalDock({ approval, waiting }: { approval: ApprovalRequest; waiting: number }) {
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
+  const scope = approvalScope(approval);
 
-  const respond = async (decision: 'always' | 'once' | 'never') => {
+  const respond = async (decision: ApprovalDecision) => {
     setBusy(true);
     await window.halo.respondApproval(approval.id, decision);
   };
@@ -502,33 +509,32 @@ function ApprovalDock({ approval }: { approval: ApprovalRequest }) {
       <div className="approval-dock__title">
         <WarningIcon size={14} />
         <span>{approval.question}</span>
-      </div>
-      {/*
-        What "Always allow" actually grants. It used to say "every bot, every action of this kind",
-        which was true and much too broad: one approval to run a command became standing permission
-        to run any command. The rule is scoped now, and the card says to what.
-      */}
-      <div className="approval-dock__subtitle">
-        {approval.command
-          ? `“Always allow” remembers commands starting “${prefixOf(approval.command)}”, for every bot. Change it in Settings.`
-          : 'This applies to every bot in Halo. You can always change it in Settings.'}
+        {waiting > 1 && <span className="approval-dock__count">1 of {waiting}</span>}
       </div>
       {approval.reason && <div className="approval-dock__subtitle">{approval.reason}</div>}
-      <button className="approval-dock__disclosure" onClick={() => setOpen((v) => !v)}>
+      <button className="approval-dock__disclosure" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         {open ? '⌄' : '›'} {approval.summary}
       </button>
       {open && <div className="approval__detail">{approval.detail || '(no detail)'}</div>}
       <div className="approval-dock__actions">
-        <button className="btn" data-variant="primary" disabled={busy} onClick={() => void respond('always')}>
-          Always allow
-        </button>
-        <button className="btn" disabled={busy} onClick={() => void respond('once')}>
+        <button className="btn" data-variant="primary" disabled={busy} onClick={() => void respond('once')}>
           Allow once
         </button>
-        <button className="btn" disabled={busy} onClick={() => void respond('never')}>
-          Never
+        <button className="btn" disabled={busy} onClick={() => void respond('no')}>
+          Don&apos;t allow
         </button>
+        {scope.kind !== 'none' && (
+          <span className="approval-dock__standing">
+            <button className="btn" data-variant="quiet" disabled={busy} onClick={() => void respond('always')}>
+              Always
+            </button>
+            <button className="btn" data-variant="quiet" disabled={busy} onClick={() => void respond('never')}>
+              Never
+            </button>
+          </span>
+        )}
       </div>
+      <div className="approval-dock__subtitle">{scopeSentence(scope)}</div>
     </div>
   );
 }

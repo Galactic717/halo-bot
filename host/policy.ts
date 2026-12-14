@@ -2,6 +2,8 @@
 // CopilotKit). See NOTICE and docs/OPENBOT_HERMES_TEARDOWN.md.
 import { complete } from './provider.ts';
 import { matchesExpression } from './expression.ts';
+import { doesMoreThanOneThing, scopeAllows, scopeForbids } from './commands.ts';
+import { createHash } from 'node:crypto';
 import { normalize as normalizePath, relative, isAbsolute } from 'node:path';
 import type { Agent, ApprovalRequest, AutoReviewRule, Settings } from './types.ts';
 
@@ -25,6 +27,10 @@ export type Intent =
   | 'read'
   | 'agent_write'
   | 'plugin_call'
+  /** A plugin call that only looks something up. */
+  | 'plugin_read'
+  /** Pressing the button that sends, buys, deletes or signs. */
+  | 'commit'
   | 'read_workflow'
   | 'write_workflow'
   | 'run_workflow';
@@ -88,6 +94,7 @@ export type VerdictSource =
   | 'granted'
   | 'mode'
   | 'outside_box'
+  | 'commit'
   | 'review'
   | 'base';
 
@@ -111,6 +118,8 @@ const BASE: Record<ApprovalRequest['surface'], Decision> = {
   // A workflow outlives the turn that wrote it and reaches every service the user connected, so it
   // starts where the other outward-facing surfaces start.
   automation: 'ask',
+  // A plugin acts on somebody else's service with the user's account. Lookups pass, see decideDetailed.
+  plugin: 'ask',
 };
 
 /**
@@ -358,15 +367,20 @@ function ruleApplies(
   }
   if (rule.surface && rule.surface !== surface) return false;
   if (rule.intent && rule.intent !== action.intent) return false;
+  if (rule.tool) return rule.tool === action.tool;
+  if (rule.folder) return isInsideAllowed(action.path ?? '', [rule.folder]);
   if (rule.commandPrefix) {
-    const command = (action.command ?? action.detail).trim().toLowerCase();
-    if (!command.startsWith(rule.commandPrefix.trim().toLowerCase())) return false;
-    return true;
+    const scope = { text: rule.commandPrefix, exact: rule.commandExact === true };
+    const command = action.command ?? action.detail;
+    return rule.decision === 'allow' ? scopeAllows(command, scope) : scopeForbids(command, scope);
   }
   const words = normalize(rule.when);
   if (words.length === 0) return Boolean(rule.surface || rule.intent);
   const haystack = new Set(normalize(`${action.summary} ${action.detail}`));
   const hits = words.filter((w) => haystack.has(w)).length;
+  // The command text is written by the bot, so a loose sentence must not be enough to let a chain of
+  // commands through just because the right words appear somewhere in it.
+  if (rule.decision === 'allow' && action.command && doesMoreThanOneThing(action.command)) return false;
   return hits / words.length >= 0.6;
 }
 
@@ -444,8 +458,12 @@ export function decideDetailed(
     return { decision: 'deny', source: 'rule', matched: rule.when, reason: `Your rule "${rule.when}" forbids this.` };
   }
 
-  const danger = dangerFinding(action.command ?? action.detail);
-  const granted = isInsideAllowed(action.path ?? '', agent?.allowedPaths);
+  // A plugin's arguments arrive as JSON, where every value is quoted; the quotes are not a hiding place.
+  const danger = dangerFinding(surface === 'plugin' ? action.detail.replace(/["']/g, ' ') : (action.command ?? action.detail));
+  // A granted folder covers reading and writing files in it. It never covers a command: the folder a
+  // command starts in says nothing about what it touches, and a bot that can write a script there and
+  // run it unasked has the whole machine.
+  const granted = surface !== 'external_shell' && isInsideAllowed(action.path ?? '', agent?.allowedPaths);
 
   if (surface === 'external_shell' || surface === 'external_read') {
     const mode = agent?.localExecution && agent.localExecution !== 'inherit' ? agent.localExecution : settings.localExecution;
@@ -475,11 +493,19 @@ export function decideDetailed(
   if (danger) {
     return { decision: 'ask', source: 'dangerous', matched: danger, reason: `This would ${danger}.` };
   }
+  if (action.intent === 'commit' && !rule) {
+    return { decision: 'ask', source: 'commit', matched: null, reason: 'This is the step that sends, buys, deletes or signs.' };
+  }
   if (action.outsideBox) {
     return { decision: 'ask', source: 'outside_box', matched: null, reason: 'This reaches out of the box onto your machine.' };
   }
   if (rule) {
     return { decision: rule.decision, source: 'rule', matched: rule.when, reason: `Your rule "${rule.when}" applies.` };
+  }
+  if (surface === 'plugin') {
+    return action.intent === 'plugin_read'
+      ? { decision: 'allow', source: 'base', matched: null, reason: 'The plugin only looks something up.' }
+      : { decision: 'ask', source: 'base', matched: null, reason: 'This plugin changes something in a service you connected.' };
   }
   return { decision: BASE[surface], source: 'base', matched: null, reason: 'The default for this kind of action.' };
 }
@@ -701,6 +727,7 @@ export interface ModelReview {
 }
 
 const REVIEW_CACHE_LIMIT = 200;
+const REVIEW_MAX_CHARS = 6000;
 const reviewCache = new Map<string, ModelReview>();
 
 /** Second opinion from the model for actions the static rules let through. */
@@ -710,7 +737,10 @@ export async function reviewWithModel(
   action: ActionSummary,
   signal?: AbortSignal,
 ): Promise<ModelReview> {
-  const key = `${surface}|${action.summary}|${action.detail}`.slice(0, 400);
+  const body = stripComments(action.command ?? action.detail);
+  // Nothing is judged on a part of itself: a long command hides its payload past whatever was shown.
+  if (body.length > REVIEW_MAX_CHARS) return { decision: 'ask', reason: 'it is too long for the safety review to read in full' };
+  const key = createHash('sha256').update(`${surface}\0${action.intent ?? ''}\0${action.path ?? ''}\0${body}`).digest('hex');
   const cached = reviewCache.get(key);
   if (cached) return cached;
 
@@ -718,7 +748,6 @@ export async function reviewWithModel(
     ? { ...settings.provider, model: settings.provider.helperModel }
     : settings.provider;
 
-  const body = stripComments(action.command ?? action.detail).slice(0, 800);
   let raw: string;
   try {
     raw = await complete(
@@ -750,7 +779,10 @@ export async function reviewWithModel(
 
   const first = raw.trim().split('\n')[0]?.toUpperCase() ?? '';
   const reason = raw.trim().split('\n').slice(1).join(' ').trim().slice(0, 160);
-  const decision: Decision = first.startsWith('DENY') ? 'deny' : first.startsWith('ASK') ? 'ask' : 'allow';
+  const verdict = /^[^A-Z]*(ALLOW|ASK|DENY)\b/.exec(first)?.[1];
+  // Only a plain ALLOW allows. A model that rambled, refused or answered nothing has not approved it.
+  if (!verdict) return { decision: 'ask', reason: 'the safety review did not give a clear answer' };
+  const decision: Decision = verdict === 'DENY' ? 'deny' : verdict === 'ASK' ? 'ask' : 'allow';
   const review = { decision, reason: reason || 'reviewed by the model' };
   if (reviewCache.size >= REVIEW_CACHE_LIMIT) {
     const oldest = reviewCache.keys().next().value;
