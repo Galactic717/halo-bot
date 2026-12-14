@@ -500,8 +500,8 @@ test('every catalogue entry is launchable and lands on a real shelf', () => {
     assert.ok(spec.name.trim().length > 0, `${spec.id} has no name`);
     assert.ok(spec.description.trim().length > 0, `${spec.id} has no description`);
     assert.ok(categories.has(spec.category), `${spec.id} sits on an unknown shelf: ${spec.category}`);
-    assert.ok(spec.command.trim().length > 0, `${spec.id} has no command`);
-    assert.ok(spec.args.length > 0, `${spec.id} has no arguments`);
+    // It runs here by a command, or it lives somewhere and has an address.
+    assert.ok(spec.url ? spec.url.startsWith('https://') : spec.command.trim() && spec.args.length > 0, `${spec.id} has neither a command nor an address`);
     assert.ok(spec.source?.startsWith('https://'), `${spec.id} has no source link`);
     // a field is either a secret (env) or a command-line value (setup) — never silently both
     for (const field of [...(spec.requires ?? []), ...(spec.setup ?? [])]) {

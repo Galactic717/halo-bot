@@ -10,12 +10,9 @@ function npm(pkg: string, ...extra: string[]): Pick<McpServerSpec, 'command' | '
   return { command: NPX, args: ['-y', pkg, ...extra], source: `https://www.npmjs.com/package/${pkg}` };
 }
 
-/**
- * A hosted server bridged to stdio by mcp-remote. Signing in happens in a browser window the
- * bridge opens itself, so these need no key pasted into Halo.
- */
-function remote(url: string, source: string): Pick<McpServerSpec, 'command' | 'args' | 'source' | 'remote'> {
-  return { command: NPX, args: ['-y', 'mcp-remote', url], source, remote: true };
+/** A hosted server. Signing in happens on the service's own page, so these need no key pasted into Halo. */
+function remote(url: string, source: string): Pick<McpServerSpec, 'command' | 'args' | 'url' | 'source' | 'remote'> {
+  return { command: '', args: [], url, source, remote: true };
 }
 
 /**
@@ -47,25 +44,6 @@ export const MCP_CATALOG: McpServerSpec[] = [
     category: 'Agent Orchestration',
     featured: true,
     ...npm('@playwright/mcp@latest'),
-  },
-  {
-    id: 'puppeteer',
-    name: 'Puppeteer',
-    description: 'Headless Chrome automation: navigate, screenshot, fill forms and run scripts on a page.',
-    category: 'Agent Orchestration',
-    icon: 'puppeteer',
-    ...npm('@modelcontextprotocol/server-puppeteer'),
-  },
-  {
-    id: 'browserbase',
-    name: 'Browserbase',
-    description: 'Cloud browsers for agents: run sessions remotely, keep them alive, and watch the replay.',
-    category: 'Agent Orchestration',
-    requires: [
-      { key: 'BROWSERBASE_API_KEY', label: 'Browserbase API key' },
-      { key: 'BROWSERBASE_PROJECT_ID', label: 'Browserbase project id' },
-    ],
-    ...npm('@browserbasehq/mcp'),
   },
   {
     id: 'browser-tools',
@@ -133,14 +111,6 @@ export const MCP_CATALOG: McpServerSpec[] = [
     icon: 'antdesign',
     ...npm('@antv/mcp-server-chart'),
   },
-  {
-    id: 'everart',
-    name: 'EverArt',
-    description: 'Generate images from a prompt with several models, straight into the conversation.',
-    category: 'Canvas',
-    requires: [{ key: 'EVERART_API_KEY', label: 'EverArt API key' }],
-    ...npm('@modelcontextprotocol/server-everart'),
-  },
 
   // ---------------------------------------------------------------- Customer Support
   {
@@ -175,15 +145,6 @@ export const MCP_CATALOG: McpServerSpec[] = [
     ...npm('@posthog/mcp'),
   },
   {
-    id: 'postgres',
-    name: 'PostgreSQL',
-    description: 'Read-only SQL against a Postgres database, with the schema inspected for you.',
-    category: 'Data Analytics',
-    icon: 'postgresql',
-    setup: [{ key: 'connection', label: 'Connection string', placeholder: 'postgresql://user:pass@localhost/db' }],
-    ...npm('@modelcontextprotocol/server-postgres'),
-  },
-  {
     id: 'mysql',
     name: 'MySQL',
     description: 'Query and inspect a MySQL database, with configurable read and write permissions.',
@@ -216,27 +177,6 @@ export const MCP_CATALOG: McpServerSpec[] = [
     ...npm('mongodb-mcp-server'),
   },
   {
-    id: 'redis',
-    name: 'Redis',
-    description: 'Read and write keys, inspect types and run commands against a Redis instance.',
-    category: 'Data Analytics',
-    icon: 'redis',
-    setup: [{ key: 'url', label: 'Redis URL', placeholder: 'redis://localhost:6379' }],
-    ...npm('@modelcontextprotocol/server-redis'),
-  },
-  {
-    id: 'elasticsearch',
-    name: 'Elasticsearch',
-    description: 'Search indices, inspect mappings and run ES|QL against an Elasticsearch cluster.',
-    category: 'Data Analytics',
-    icon: 'elasticsearch',
-    requires: [
-      { key: 'ES_URL', label: 'Cluster URL' },
-      { key: 'ES_API_KEY', label: 'API key' },
-    ],
-    ...npm('@elastic/mcp-server-elasticsearch'),
-  },
-  {
     id: 'supabase',
     name: 'Supabase',
     description: 'Manage projects, run SQL, inspect tables and generate types on Supabase.',
@@ -252,18 +192,6 @@ export const MCP_CATALOG: McpServerSpec[] = [
     category: 'Data Analytics',
     icon: 'postgresql',
     ...remote('https://mcp.neon.tech/mcp', 'https://neon.com/docs/ai/neon-mcp-server'),
-  },
-  {
-    id: 'aws-kb',
-    name: 'AWS Knowledge Base',
-    description: 'Retrieve answers from an Amazon Bedrock knowledge base with source passages.',
-    category: 'Data Analytics',
-    requires: [
-      { key: 'AWS_ACCESS_KEY_ID', label: 'AWS access key id' },
-      { key: 'AWS_SECRET_ACCESS_KEY', label: 'AWS secret access key' },
-      { key: 'AWS_REGION', label: 'AWS region', hint: 'e.g. us-east-1' },
-    ],
-    ...npm('@modelcontextprotocol/server-aws-kb-retrieval'),
   },
 
   // ---------------------------------------------------------------- Design
@@ -319,18 +247,6 @@ export const MCP_CATALOG: McpServerSpec[] = [
     ...npm('@gongrzhe/server-gmail-autoauth-mcp'),
   },
   {
-    id: 'slack',
-    name: 'Slack',
-    description: 'Read channels, post messages and pull history from a Slack workspace.',
-    category: 'Inbox And Collaboration',
-    featured: true,
-    requires: [
-      { key: 'SLACK_BOT_TOKEN', label: 'Slack bot token', hint: 'Starts with xoxb-' },
-      { key: 'SLACK_TEAM_ID', label: 'Slack team id', hint: 'Starts with T' },
-    ],
-    ...npm('@modelcontextprotocol/server-slack'),
-  },
-  {
     id: 'discord',
     name: 'Discord',
     description: 'Read and send messages, manage channels and work with a Discord server.',
@@ -348,17 +264,17 @@ export const MCP_CATALOG: McpServerSpec[] = [
     category: 'Infrastructure',
     icon: 'github',
     featured: true,
-    requires: [{ key: 'GITHUB_PERSONAL_ACCESS_TOKEN', label: 'GitHub personal access token' }],
-    ...npm('@modelcontextprotocol/server-github'),
+    requires: [{ key: 'GITHUB_PERSONAL_ACCESS_TOKEN', label: 'GitHub personal access token', hint: 'Give it only the repositories and rights your bots need.' }],
+    headers: { Authorization: 'Bearer ${GITHUB_PERSONAL_ACCESS_TOKEN}' },
+    ...remote('https://api.githubcopilot.com/mcp/', 'https://docs.github.com/en/copilot/how-tos/provide-context/use-mcp/set-up-the-github-mcp-server'),
   },
   {
     id: 'gitlab',
     name: 'GitLab',
-    description: 'Projects, merge requests, issues and files on GitLab.com or a self-hosted instance.',
+    description: 'Projects, merge requests, issues and files on GitLab.com.',
     category: 'Infrastructure',
     icon: 'gitlab',
-    requires: [{ key: 'GITLAB_PERSONAL_ACCESS_TOKEN', label: 'GitLab personal access token' }],
-    ...npm('@modelcontextprotocol/server-gitlab'),
+    ...remote('https://gitlab.com/api/v4/mcp', 'https://docs.gitlab.com/user/gitlab_duo/model_context_protocol/mcp_server/'),
   },
   {
     id: 'git',
@@ -382,7 +298,7 @@ export const MCP_CATALOG: McpServerSpec[] = [
     description: 'Workers, KV, R2, D1 and DNS on your Cloudflare account.',
     category: 'Infrastructure',
     icon: 'cloudflare',
-    ...npm('@cloudflare/mcp-server-cloudflare', 'init'),
+    ...remote('https://mcp.cloudflare.com/mcp', 'https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/'),
   },
   {
     id: 'vercel',
@@ -416,25 +332,8 @@ export const MCP_CATALOG: McpServerSpec[] = [
     icon: 'kubernetes',
     ...npm('mcp-server-kubernetes'),
   },
-  {
-    id: 'e2b',
-    name: 'E2B',
-    description: 'Run code in a disposable cloud sandbox and get the output back.',
-    category: 'Infrastructure',
-    requires: [{ key: 'E2B_API_KEY', label: 'E2B API key' }],
-    ...npm('@e2b/mcp-server'),
-  },
 
   // ---------------------------------------------------------------- MCP
-  {
-    id: 'remote-server',
-    name: 'Remote Server',
-    description: 'Bridge any hosted MCP server into Halo. Paste its URL; sign-in opens in a browser.',
-    category: 'MCP',
-    icon: 'modelcontextprotocol',
-    setup: [{ key: 'url', label: 'Server URL', placeholder: 'https://mcp.example.com/mcp' }],
-    ...npm('mcp-remote'),
-  },
   {
     id: 'everything',
     name: 'Everything',
@@ -442,14 +341,6 @@ export const MCP_CATALOG: McpServerSpec[] = [
     category: 'MCP',
     icon: 'modelcontextprotocol',
     ...npm('@modelcontextprotocol/server-everything'),
-  },
-  {
-    id: 'inspector',
-    name: 'Inspector',
-    description: 'The official debugger for MCP servers — inspect tools, prompts and raw traffic.',
-    category: 'MCP',
-    icon: 'modelcontextprotocol',
-    ...npm('@modelcontextprotocol/inspector'),
   },
   {
     id: 'smithery',
@@ -475,8 +366,7 @@ export const MCP_CATALOG: McpServerSpec[] = [
     description: 'Customers, payments, subscriptions, invoices and refunds on your Stripe account.',
     category: 'Payments',
     icon: 'stripe',
-    requires: [{ key: 'STRIPE_SECRET_KEY', label: 'Stripe secret key', hint: 'Starts with sk_' }],
-    ...npm('@stripe/mcp', '--tools=all'),
+    ...remote('https://mcp.stripe.com', 'https://docs.stripe.com/mcp'),
   },
   {
     id: 'paypal',
@@ -492,7 +382,7 @@ export const MCP_CATALOG: McpServerSpec[] = [
     description: 'Payments, catalog, orders, customers and inventory in a Square account.',
     category: 'Payments',
     icon: 'square',
-    ...remote('https://mcp.squareup.com/sse', 'https://developer.squareup.com/docs/mcp'),
+    ...remote('https://mcp.squareup.com/mcp', 'https://developer.squareup.com/docs/mcp'),
   },
 
   // ---------------------------------------------------------------- Productivity
@@ -515,8 +405,7 @@ export const MCP_CATALOG: McpServerSpec[] = [
     category: 'Productivity',
     icon: 'notion',
     featured: true,
-    requires: [{ key: 'NOTION_TOKEN', label: 'Notion integration token', hint: 'Starts with ntn_' }],
-    ...npm('@notionhq/notion-mcp-server'),
+    ...remote('https://mcp.notion.com/mcp', 'https://developers.notion.com/docs/mcp'),
   },
   {
     id: 'obsidian',
@@ -533,8 +422,7 @@ export const MCP_CATALOG: McpServerSpec[] = [
     description: 'Create, complete and reschedule tasks with natural-language dates.',
     category: 'Productivity',
     icon: 'todoist',
-    requires: [{ key: 'TODOIST_API_TOKEN', label: 'Todoist API token' }],
-    ...npm('@abhiz123/todoist-mcp-server'),
+    ...remote('https://ai.todoist.net/mcp', 'https://developer.todoist.com/'),
   },
   {
     id: 'clickup',
@@ -569,20 +457,12 @@ export const MCP_CATALOG: McpServerSpec[] = [
     ...remote('https://mcp.linear.app/mcp', 'https://linear.app/docs/mcp'),
   },
   {
-    id: 'asana',
-    name: 'Asana',
-    description: 'Tasks, projects and portfolios in Asana, with comments and assignees.',
-    category: 'Productivity',
-    icon: 'asana',
-    ...remote('https://mcp.asana.com/sse', 'https://developers.asana.com/docs/using-asanas-mcp-server'),
-  },
-  {
     id: 'atlassian',
     name: 'Jira & Confluence',
     description: 'Search and update Jira issues and Confluence pages in your Atlassian site.',
     category: 'Productivity',
     icon: 'atlassian',
-    ...remote('https://mcp.atlassian.com/v1/sse', 'https://support.atlassian.com/rovo/docs/getting-started-with-the-atlassian-remote-mcp-server/'),
+    ...remote('https://mcp.atlassian.com/v1/mcp', 'https://support.atlassian.com/rovo/docs/getting-started-with-the-atlassian-remote-mcp-server/'),
   },
   {
     id: 'monday',
@@ -626,7 +506,7 @@ export const MCP_CATALOG: McpServerSpec[] = [
     category: 'Research',
     icon: 'perplexity',
     requires: [{ key: 'PERPLEXITY_API_KEY', label: 'Perplexity API key' }],
-    ...npm('server-perplexity-ask'),
+    ...npm('@perplexity-ai/mcp-server'),
   },
   {
     id: 'brave-search',
@@ -635,15 +515,7 @@ export const MCP_CATALOG: McpServerSpec[] = [
     category: 'Research',
     icon: 'brave',
     requires: [{ key: 'BRAVE_API_KEY', label: 'Brave Search API key' }],
-    ...npm('@modelcontextprotocol/server-brave-search'),
-  },
-  {
-    id: 'duckduckgo',
-    name: 'DuckDuckGo',
-    description: 'Keyless web search with clean result text — a sensible default before you pay for one.',
-    category: 'Research',
-    icon: 'duckduckgo',
-    ...npm('duckduckgo-mcp-server'),
+    ...npm('@brave/brave-search-mcp-server'),
   },
   {
     id: 'searxng',
@@ -676,13 +548,6 @@ export const MCP_CATALOG: McpServerSpec[] = [
     category: 'Research',
     requires: [{ key: 'API_TOKEN', label: 'Bright Data API token' }],
     ...npm('@brightdata/mcp'),
-  },
-  {
-    id: 'web-research',
-    name: 'Web Research',
-    description: 'Google search plus page reading in one loop, with screenshots of what it read.',
-    category: 'Research',
-    ...npm('@mzxrai/mcp-webresearch@latest'),
   },
   {
     id: 'huggingface',

@@ -3,6 +3,8 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ToolSchema } from './provider.ts';
 import { log } from './log.ts';
+import { NeedsSignIn, RemoteMcp, type RemoteSpec } from './mcp-http.ts';
+import type { RemoteAuth } from './mcp-oauth.ts';
 import { pluginOnlyReads, type ToolHints } from './risk.ts';
 import { killTree } from './tools/core.ts';
 
@@ -46,8 +48,12 @@ export interface McpServerSpec {
   featured?: boolean;
   /** npm page or vendor documentation, linked as "View Source". */
   source?: string;
-  /** Bridged over the network by mcp-remote rather than run locally. */
+  /** Hosted by somebody else rather than run here. */
   remote?: boolean;
+  /** A hosted server's address. With one, command and args are not used. */
+  url?: string;
+  /** Sent with every request to it. Sealed at rest. */
+  headers?: Record<string, string>;
 }
 
 /** Everything a spec needs before it can start. */
@@ -73,9 +79,11 @@ export function specArgs(spec: McpServerSpec): string[] {
 export interface McpServerStatus {
   id: string;
   name: string;
-  state: 'stopped' | 'starting' | 'ready' | 'error';
+  state: 'stopped' | 'starting' | 'ready' | 'error' | 'needs_sign_in';
   toolCount: number;
   error?: string;
+  /** It lives on somebody else's server, so it can be signed in to and out of. */
+  hosted?: boolean;
 }
 
 interface McpTool {
@@ -304,21 +312,108 @@ export function readToolResult(raw: unknown): PluginOutput {
   return { text: text || structured || (images.length ? 'It sent a picture.' : '(no output)'), isError: result.isError === true, images };
 }
 
+/** A hosted server, behind the same few calls as one that runs here. */
+class RemoteClient {
+  private remote: RemoteMcp;
+  private spec: RemoteSpec;
+  private auth: RemoteAuth | null;
+  private challenge: NeedsSignIn['challenge'] = {};
+  tools: McpTool[] = [];
+  state: McpServerStatus['state'] = 'stopped';
+  error?: string;
+
+  constructor(spec: RemoteSpec, auth: RemoteAuth | null) {
+    this.spec = spec;
+    this.auth = auth;
+    this.remote = new RemoteMcp(spec, auth);
+  }
+
+  async start(): Promise<void> {
+    if (this.state !== 'stopped' && this.state !== 'error') return;
+    this.state = 'starting';
+    delete this.error;
+    try {
+      await this.remote.connect(AbortSignal.timeout(START_TIMEOUT_MS));
+      this.tools = this.remote.tools;
+      this.state = 'ready';
+    } catch (error) {
+      this.failed(error);
+    }
+  }
+
+  private failed(error: unknown) {
+    if (error instanceof NeedsSignIn) {
+      this.challenge = error.challenge;
+      this.state = 'needs_sign_in';
+      this.error = 'it needs you to sign in';
+      return;
+    }
+    this.state = 'error';
+    this.error = String((error as Error).message ?? error);
+  }
+
+  /** Opens the service's own sign-in page in the user's browser and comes back with the tools. */
+  async signIn(): Promise<void> {
+    if (!this.auth) throw new Error('signing in is not available here');
+    await this.auth.signIn(this.spec, this.challenge);
+    this.state = 'stopped';
+    await this.start();
+  }
+
+  async signOut(): Promise<void> {
+    await this.auth?.signOut(this.spec);
+    this.stop();
+  }
+
+  stop() {
+    this.state = 'stopped';
+    this.tools = [];
+    void this.remote.close().catch(() => {});
+  }
+
+  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<PluginOutput> {
+    try {
+      return await this.remote.call(name, args, signal);
+    } catch (error) {
+      if (!(error instanceof NeedsSignIn)) throw error;
+      this.failed(error);
+      return { text: 'The sign-in for this service has run out. Ask the user to sign in again under Plugins.', isError: true, images: [] };
+    }
+  }
+}
+
+/** Where a hosted plugin is and what to send along, also for one installed back when mcp-remote carried it. */
+export function remoteSpec(spec: McpServerSpec): RemoteSpec | undefined {
+  if (spec.url) {
+    // `Bearer ${TOKEN}`: the value itself is kept once, sealed, among the answers given at install.
+    const headers = Object.fromEntries(Object.entries(spec.headers ?? {}).map(([name, value]) => [name, value.replace(/\$\{(\w+)\}/g, (_, key: string) => spec.env?.[key] ?? '')]));
+    return { id: spec.id, url: spec.url, ...(spec.headers ? { headers } : {}) };
+  }
+  const at = spec.args.indexOf('mcp-remote');
+  const url = at < 0 ? undefined : spec.args[at + 1];
+  if (!url) return undefined;
+  const pairs = spec.args.flatMap((arg, i) => (spec.args[i - 1] === '--header' && arg.includes(':') ? [[arg.slice(0, arg.indexOf(':')), arg.slice(arg.indexOf(':') + 1).trim()]] : []));
+  return { id: spec.id, url, ...(pairs.length ? { headers: Object.fromEntries(pairs) as Record<string, string> } : {}) };
+}
+
 const TOOL_PREFIX = 'mcp__';
 
 /** Owns every installed plugin, starts them on demand and exposes their tools to the bots. */
 export class McpManager {
-  private clients = new Map<string, McpClient>();
+  private clients = new Map<string, McpClient | RemoteClient>();
   private getSpecs: () => McpServerSpec[];
+  private auth: RemoteAuth | null;
 
-  constructor(getSpecs: () => McpServerSpec[]) {
+  constructor(getSpecs: () => McpServerSpec[], auth: RemoteAuth | null = null) {
     this.getSpecs = getSpecs;
+    this.auth = auth;
   }
 
-  private client(spec: McpServerSpec): McpClient {
+  private client(spec: McpServerSpec): McpClient | RemoteClient {
     let client = this.clients.get(spec.id);
     if (!client) {
-      client = new McpClient(spec);
+      const hosted = remoteSpec(spec);
+      client = hosted ? new RemoteClient(hosted, this.auth) : new McpClient(spec);
       this.clients.set(spec.id, client);
     }
     return client;
@@ -344,6 +439,19 @@ export class McpManager {
     this.clients.delete(id);
   }
 
+  /** Signs in to a hosted plugin, in the user's browser. */
+  async signIn(id: string): Promise<void> {
+    const spec = this.getSpecs().find((s) => s.id === id);
+    const client = spec && this.client(spec);
+    if (!(client instanceof RemoteClient)) throw new Error('This plugin has no sign-in.');
+    await client.signIn();
+  }
+
+  async signOut(id: string): Promise<void> {
+    const client = this.clients.get(id);
+    if (client instanceof RemoteClient) await client.signOut();
+  }
+
   stopAll() {
     for (const [, client] of this.clients) client.stop();
     this.clients.clear();
@@ -358,7 +466,8 @@ export class McpManager {
         state: spec.enabled === false ? 'stopped' : client?.state ?? 'stopped',
         toolCount: client?.tools.length ?? 0,
         // stderr chatter is only interesting when the server actually failed
-        ...(client?.state === 'error' && client.error ? { error: client.error } : {}),
+        ...((client?.state === 'error' || client?.state === 'needs_sign_in') && client.error ? { error: client.error } : {}),
+        ...(remoteSpec(spec) ? { hosted: true } : {}),
       };
     });
   }
