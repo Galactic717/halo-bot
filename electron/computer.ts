@@ -1,4 +1,4 @@
-import { WebContentsView, session, type BaseWindow, type Rectangle } from 'electron';
+import { app, BaseWindow, WebContentsView, session, type Rectangle } from 'electron';
 import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, extname, join, resolve, sep } from 'node:path';
 import type { ComputerPort } from '../host/tools';
@@ -57,6 +57,14 @@ const MODIFIERS: Record<string, number> = { alt: 1, control: 2, ctrl: 2, meta: 4
 const HOME = 'https://duckduckgo.com';
 
 /**
+ * Before the app is ready: tells Chromium not to stop windows it thinks nobody can see. Bots use pages
+ * in exactly such a window.
+ */
+export function keepPagesAwake() {
+  app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+}
+
+/**
  * One cookie jar per bot, not one for the app.
  *
  * Grok Bot puts every one of a user's bots on a single cloud computer, so its files, its browser
@@ -72,8 +80,8 @@ const HOME = 'https://duckduckgo.com';
 function partitionFor(agentId: string): string {
   return `persist:halo-computer-${agentId}`;
 }
-/** Parked position: large enough to render a real page, far enough out to be invisible. */
-const OFFSCREEN: Rectangle = { x: -4000, y: 0, width: 1280, height: 800 };
+/** The screen a page has while nobody is looking at it. */
+const OFFSCREEN: Rectangle = { x: 0, y: 0, width: 1280, height: 800 };
 /** Layout width a shrunk preview still renders at. */
 const VIRTUAL_WIDTH = 1280;
 
@@ -115,6 +123,8 @@ export class Computer implements ComputerPort {
   private downloadsWired = new Set<string>();
   private searcher: { view: WebContentsView; idle: NodeJS.Timeout } | null = null;
 
+  private backstageWindow: BaseWindow | null = null;
+
   constructor(
     private window: BaseWindow,
     private boxDirFor: (agentId: string) => string,
@@ -127,8 +137,6 @@ export class Computer implements ComputerPort {
       existing.lastUsed = Date.now();
       return existing;
     }
-    // A view only paints once it is in the window, so every screen lives there from the start,
-    // parked off-canvas until it is shown. That is what makes the preview thumbnail real.
     const view = new WebContentsView({
       webPreferences: {
         session: session.fromPartition(partitionFor(agentId)),
@@ -195,12 +203,41 @@ export class Computer implements ComputerPort {
     view.webContents.on('page-title-updated', report);
     const screen: Screen = { view, attached: true, lastUsed: Date.now(), downloads: [] };
     this.wireDownloads(agentId, view.webContents.session);
-    this.window.contentView.addChildView(view);
+    this.place(view, false);
     view.setBounds(OFFSCREEN);
     view.setVisible(true);
     this.screens.set(agentId, screen);
     this.evictIdleScreens();
     return screen;
+  }
+
+  /**
+   * Where pages live while nobody is looking at them: a window far off every display, never in front,
+   * never in the taskbar.
+   *
+   * They used to wait in a corner of the main window. With that window in the tray — where bots are
+   * meant to go on working — Chromium counts everything in it as hidden: pages were laid out zero
+   * pixels wide and clicks went nowhere, so a bot in the background worked blind with its hands tied.
+   */
+  private backstage(): BaseWindow {
+    if (!this.backstageWindow || this.backstageWindow.isDestroyed()) {
+      this.backstageWindow = new BaseWindow({ ...OFFSCREEN, x: -20_000, y: -20_000, show: false, frame: false, focusable: false, skipTaskbar: true, hasShadow: false, title: 'Halo Bot browser' });
+      this.backstageWindow.showInactive();
+    }
+    return this.backstageWindow;
+  }
+
+  /** Moves a page between the wings and the main window. */
+  private place(view: WebContentsView, onStage: boolean) {
+    const [to, from] = onStage ? [this.window, this.backstageWindow] : [this.backstage(), this.window];
+    if (to.contentView.children.includes(view)) return;
+    if (from && !from.isDestroyed()) from.contentView.removeChildView(view);
+    to.contentView.addChildView(view);
+  }
+
+  private remove(view: WebContentsView) {
+    for (const home of [this.window, this.backstageWindow]) if (home && !home.isDestroyed()) home.contentView.removeChildView(view);
+    view.webContents.close();
   }
 
   /** Closes the screens nobody is looking at, keeping whatever is on show or being recorded. */
@@ -214,8 +251,7 @@ export class Computer implements ComputerPort {
       const [id, screen] = idle.shift()!;
       this.screens.delete(id);
       try {
-        this.window.contentView.removeChildView(screen.view);
-        screen.view.webContents.close();
+        this.remove(screen.view);
       } catch {
         /* already gone */
       }
@@ -283,6 +319,7 @@ export class Computer implements ComputerPort {
     this.previewAgentId = agentId;
     this.previewBounds = bounds;
     const s = this.screen(agentId);
+    this.place(s.view, true);
     s.view.setBounds(bounds);
     s.view.webContents.setZoomFactor(Math.max(0.1, Math.min(1, bounds.width / VIRTUAL_WIDTH)));
     s.view.setVisible(true);
@@ -301,6 +338,7 @@ export class Computer implements ComputerPort {
     if (!s) return;
     void this.setPreviewChrome(s, false);
     s.view.webContents.setZoomFactor(1);
+    this.place(s.view, false);
     s.view.setBounds(OFFSCREEN);
   }
 
@@ -331,6 +369,7 @@ export class Computer implements ComputerPort {
     const s = this.screen(agentId);
     void this.setPreviewChrome(s, false);
     s.view.webContents.setZoomFactor(1);
+    this.place(s.view, true);
     s.view.setBounds(this.bounds);
     s.view.setVisible(true);
     this.visibleAgentId = agentId;
@@ -345,6 +384,7 @@ export class Computer implements ComputerPort {
     // Parked, not destroyed: the page keeps running.
     if (s) {
       s.view.webContents.setZoomFactor(1);
+      this.place(s.view, false);
       s.view.setBounds(OFFSCREEN);
     }
     this.visibleAgentId = null;
@@ -602,7 +642,7 @@ export class Computer implements ComputerPort {
       if (place.clear) await this.click(contents, place);
       await inPage(contents, focusForTyping, target);
       // Over what is there: the old text is selected, so an empty string clears the field.
-      if (text) await contents.debugger.sendCommand('Input.insertText', { text });
+      if (text) await this.send(contents, 'Input.insertText', { text });
       else await this.pressKey(contents, 'Delete');
       if (params.submit === true) {
         await this.pressKey(contents, 'Enter');
@@ -625,9 +665,18 @@ export class Computer implements ComputerPort {
    * everything the page does while somebody types. These are the events a hand would cause, and they
    * need neither the window in front nor the page in view.
    */
+  private async send(contents: Electron.WebContents, command: string, params: Record<string, unknown>): Promise<unknown> {
+    if (!contents.debugger.isAttached()) {
+      contents.debugger.attach('1.3');
+      // The page believes it has the focus. Without that, what is typed and pressed in a window behind
+      // another one waits for a focus that never comes.
+      await contents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+    }
+    return contents.debugger.sendCommand(command, params);
+  }
+
   private async mouse(contents: Electron.WebContents, type: 'mouseMoved' | 'mousePressed' | 'mouseReleased', at: { x: number; y: number }, held = false) {
-    if (!contents.debugger.isAttached()) contents.debugger.attach('1.3');
-    await contents.debugger.sendCommand('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: type === 'mouseMoved' ? 'none' : 'left', buttons: held ? 1 : 0, clickCount: type === 'mouseMoved' ? 0 : 1 });
+    await this.send(contents, 'Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: type === 'mouseMoved' ? 'none' : 'left', buttons: held ? 1 : 0, clickCount: type === 'mouseMoved' ? 0 : 1 });
   }
 
   private async click(contents: Electron.WebContents, at: { x: number; y: number }) {
@@ -638,7 +687,6 @@ export class Computer implements ComputerPort {
 
   /** One key or a combination, "Control+A". */
   private async pressKey(contents: Electron.WebContents, combo: string) {
-    if (!contents.debugger.isAttached()) contents.debugger.attach('1.3');
     const parts = combo.length > 1 ? combo.split('+').map((p) => p.trim()) : [combo];
     const name = (parts.pop() ?? '').toLowerCase();
     const modifiers = parts.reduce((all, p) => all | (MODIFIERS[p.toLowerCase()] ?? 0), 0);
@@ -648,8 +696,8 @@ export class Computer implements ComputerPort {
     const event = { key: key.key, code: key.code, windowsVirtualKeyCode: key.vk, modifiers };
     // Combinations the page never sees as text are editing commands, and Chromium wants those by name.
     const commands = modifiers === 2 ? { a: ['selectAll'], c: ['copy'], x: ['cut'], z: ['undo'] }[name] : undefined;
-    await contents.debugger.sendCommand('Input.dispatchKeyEvent', { type: key.text && !(modifiers & 6) ? 'keyDown' : 'rawKeyDown', ...event, ...(key.text && !(modifiers & 6) ? { text: key.text } : {}), ...(commands ? { commands } : {}) });
-    await contents.debugger.sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
+    await this.send(contents, 'Input.dispatchKeyEvent', { type: key.text && !(modifiers & 6) ? 'keyDown' : 'rawKeyDown', ...event, ...(key.text && !(modifiers & 6) ? { text: key.text } : {}), ...(commands ? { commands } : {}) });
+    await this.send(contents, 'Input.dispatchKeyEvent', { type: 'keyUp', ...event });
   }
 
   /** Gives a file from the bot's box to a page. Nothing outside the box: that would be a way to send any file out. */
@@ -657,13 +705,12 @@ export class Computer implements ComputerPort {
     const box = this.boxDirFor(agentId);
     const file = resolve(box, path);
     if (!file.startsWith(box + sep) || !existsSync(file) || !statSync(file).isFile()) return `There is no file ${path || '(no path given)'} in your box. Copy it there first.`;
-    if (!contents.debugger.isAttached()) contents.debugger.attach('1.3');
     await inPage(contents, markForUpload, target, true);
     try {
-      const { root } = (await contents.debugger.sendCommand('DOM.getDocument', { depth: 0 })) as { root: { nodeId: number } };
-      const { nodeId } = (await contents.debugger.sendCommand('DOM.querySelector', { nodeId: root.nodeId, selector: '[data-halo-upload]' })) as { nodeId: number };
+      const { root } = (await this.send(contents, 'DOM.getDocument', { depth: 0 })) as { root: { nodeId: number } };
+      const { nodeId } = (await this.send(contents, 'DOM.querySelector', { nodeId: root.nodeId, selector: '[data-halo-upload]' })) as { nodeId: number };
       if (!nodeId) return 'That is not a file field. Take a snapshot and pick the control listed as file.';
-      await contents.debugger.sendCommand('DOM.setFileInputFiles', { files: [file], nodeId });
+      await this.send(contents, 'DOM.setFileInputFiles', { files: [file], nodeId });
     } catch (error) {
       return `The page did not take the file: ${String((error as Error).message ?? error)}`;
     } finally {
@@ -729,8 +776,8 @@ export class Computer implements ComputerPort {
       new WebContentsView({ webPreferences: { session: session.fromPartition('halo-search'), sandbox: true, contextIsolation: true, disableDialogs: true, backgroundThrottling: false } });
     if (!this.searcher) {
       view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      this.place(view, false);
       view.setBounds(OFFSCREEN);
-      this.window.contentView.addChildView(view);
     }
     this.searcher = { view, idle: setTimeout(() => this.closeSearch(), 3 * 60_000) };
     return view;
@@ -739,18 +786,16 @@ export class Computer implements ComputerPort {
   private closeSearch() {
     if (!this.searcher) return;
     clearTimeout(this.searcher.idle);
-    this.window.contentView.removeChildView(this.searcher.view);
-    this.searcher.view.webContents.close();
+    this.remove(this.searcher.view);
     this.searcher = null;
   }
 
   async screenshot(agentId: string): Promise<string> {
-    const wc = this.screen(agentId).view.webContents;
-    const image = await wc.capturePage();
     const dir = join(this.boxDirFor(agentId), 'screenshots');
     mkdirSync(dir, { recursive: true });
     const file = join(dir, `screen-${Date.now()}.png`);
-    writeFileSync(file, image.toPNG());
+    const { data } = (await this.send(this.screen(agentId).view.webContents, 'Page.captureScreenshot', { format: 'png' })) as { data: string };
+    writeFileSync(file, Buffer.from(data, 'base64'));
     return file;
   }
 
@@ -776,8 +821,7 @@ export class Computer implements ComputerPort {
     if (screen) {
       this.screens.delete(agentId);
       try {
-        this.window.contentView.removeChildView(screen.view);
-        screen.view.webContents.close();
+        this.remove(screen.view);
       } catch {
         /* already gone */
       }
@@ -799,9 +843,9 @@ export class Computer implements ComputerPort {
   dispose() {
     this.closeSearch();
     for (const [, s] of this.screens) {
-      this.window.contentView.removeChildView(s.view);
-      s.view.webContents.close();
+      this.remove(s.view);
     }
     this.screens.clear();
+    if (this.backstageWindow && !this.backstageWindow.isDestroyed()) this.backstageWindow.destroy();
   }
 }

@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { Store } from '../host/store';
 import { Runner } from '../host/runner';
 import { Scheduler, clampTriggers, enabledSlot, nextRun } from '../host/scheduler';
-import { Computer } from './computer';
+import { Computer, keepPagesAwake } from './computer';
 import { buildPortableBot, parsePortableBot } from '../host/portable';
 import { McpManager, type McpServerSpec } from '../host/mcp';
 import { startWebhookServer, type WebhookServer } from './webhook';
@@ -880,6 +880,7 @@ function registerIpc() {
   handle('halo:memory.save', (_e, agentId: string, text: string) => runner.memory(agentId).importText(text));
 }
 
+keepPagesAwake();
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
