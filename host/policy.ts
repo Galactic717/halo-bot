@@ -4,9 +4,11 @@ import { complete } from './provider.ts';
 import { matchesExpression } from './expression.ts';
 import { doesMoreThanOneThing, scopeAllows, scopeForbids } from './commands.ts';
 import { isPrivateHost, webUrl } from './net.ts';
+import { isLive, shellParts } from './shelltext.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { dirname, normalize as normalizePath, relative, isAbsolute } from 'node:path';
+import { hostname } from 'node:os';
+import { dirname, normalize as normalizePath, relative, resolve, isAbsolute } from 'node:path';
 import type { Agent, ApprovalRequest, AutoReviewRule, Settings } from './types.ts';
 
 export type Decision = 'allow' | 'ask' | 'deny';
@@ -33,6 +35,8 @@ export type Intent =
   | 'plugin_read'
   /** Pressing the button that sends, buys, deletes or signs. */
   | 'commit'
+  /** Handing a file from the box to a page; most pages send it off the moment they have it. */
+  | 'upload'
   /** An address on this machine or the local network. */
   | 'reach_private'
   /** An address nobody gave the bot, long enough to carry something out in. */
@@ -142,7 +146,7 @@ const BASE: Record<ApprovalRequest['surface'], Decision> = {
  * anywhere (a redirect target, a pipe into an interpreter) are matched against a quote-masked copy
  * instead. Ported from the anchoring Hermes applies to the same problem.
  */
-const CMD_POS = String.raw`(?:^|[\n;|&(]|\|\||&&|\$\(|\bsudo\s+|\bstart-process\s+|\bstart\s+)\s*['"\x60]?\s*`;
+const CMD_POS = String.raw`(?:^|[\n;|&({]|\|\||&&|\$\(|\bsudo\s+|\bstart-process\s+|\bstart\s+)\s*['"\x60]?\s*`;
 
 /** Command names that hand their argument to another interpreter, so quoting is not a hiding place. */
 const SHELL_CARRIER = /\b(?:powershell|pwsh|cmd)(?:\.exe)?\b|\b(?:iex|invoke-expression|eval)\b|-encodedcommand\b/i;
@@ -156,22 +160,13 @@ const SHELL_CARRIER = /\b(?:powershell|pwsh|cmd)(?:\.exe)?\b|\b(?:iex|invoke-exp
  */
 export function maskQuoted(command: string): string {
   if (SHELL_CARRIER.test(command)) return command;
-  let out = '';
-  let quote: string | null = null;
-  for (const ch of command) {
-    if (quote) {
-      out += ch === quote ? ch : ' ';
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      out += ch;
-      continue;
-    }
-    out += ch;
-  }
-  return out;
+  const blank = (text: string) => text.replace(/[^\r\n]/g, ' ');
+  return shellParts(command)
+    .map(({ kind, text }) => {
+      if (kind === 'code' || (kind === 'string' && isLive(text))) return text;
+      return kind === 'comment' ? blank(text) : `${text[0]}${blank(text.slice(1, -1))}${text.at(-1)}`;
+    })
+    .join('');
 }
 
 interface Pattern {
@@ -256,7 +251,12 @@ const DANGEROUS: Pattern[] = [
 
   // credentials and secrets
   anchored(String.raw`(?:get-content|type|cat)\b[^\n]*\.ssh[\\/]id_`, 'read a private SSH key'),
-  anywhere(String.raw`\b(?:users[\\/][^\\/\s]+[\\/]\.ssh[\\/]id_|\.aws[\\/]credentials)\b`, 'read stored credentials'),
+  anywhere(String.raw`[\\/]\.(?:ssh[\\/]|aws[\\/]credentials|npmrc\b|netrc\b|git-credentials\b)`, 'touch stored keys or passwords'),
+
+  // places that run by themselves later
+  anywhere(String.raw`[\\/]start menu[\\/]programs[\\/]startup\b`, 'start something with Windows'),
+  anywhere(String.raw`[\\/](?:windows)?powershell[\\/][^\n]*profile\.ps1\b`, 'change what every PowerShell window runs'),
+  anywhere(String.raw`[\\/]drivers[\\/]etc[\\/]hosts\b`, 'change where addresses lead'),
 
   // databases
   anywhere(String.raw`\bdrop\s+(?:table|database)\b`, 'drop a database table'),
@@ -308,7 +308,7 @@ function plainSpelling(command: string): string {
   let plain = command
     .replace(/`(?=\S)/g, '')
     .replace(/(^|[\s;|&({'"])(?:[a-z]:)?(?:[\\/][\w .()-]+)*[\\/]([\w-]+)\.(?:exe|com)\b/gi, '$1$2')
-    .replace(/\b[\w.]+\\(?=[A-Z][a-z]+-[A-Z])/g, '')
+    .replace(/(^|[\s;|&({'"])[\w.]+\\(?=[a-z]+-[a-z])/gi, '$1')
     .replace(/\s-(?:literalpath|path)\s+/gi, ' ')
     .replace(/\s-r(?:e(?:c(?:u(?:r(?:s)?)?)?)?)?(?=\s|$)/gi, ' -Recurse')
     .replace(/\s-fo(?:r(?:c)?)?(?=\s|$)/gi, ' -Force')
@@ -411,7 +411,8 @@ function ruleApplies(
   if (rule.intent && rule.intent !== action.intent) return false;
   if (rule.tool) return rule.tool === action.tool;
   if (rule.host) return Boolean(action.url) && hostOf(action.url!) === rule.host;
-  if (rule.folder) return isInsideAllowed(action.path ?? '', [rule.folder]);
+  // A permission holds only where there is no doubt; a refusal holds as soon as there is any.
+  if (rule.folder) return rule.decision === 'allow' ? isInsideAllowed(action.path ?? '', [rule.folder]) : mayReach(action.path ?? '', rule.folder);
   if (rule.commandPrefix) {
     const scope = { text: rule.commandPrefix, exact: rule.commandExact === true };
     const command = action.command ?? action.detail;
@@ -458,18 +459,36 @@ export function matchRule(settings: Settings, summary: string, detail: string): 
   return matchingRule(settings, 'shell', { summary, detail })?.decision ?? null;
 }
 
+/** `\\\\?\\C:\\x` and `\\\\localhost\\c$\\x` are `C:\\x` by another name. */
+function plainPath(path: string): string {
+  const here = ['localhost', '127\\.0\\.0\\.1', '\\[?::1\\]?', hostname().replace(/[^\w-]/g, '\\$&')].join('|');
+  return normalizePath(path)
+    .replace(/^\\\\[?.]\\UNC\\/i, '\\\\')
+    .replace(/^\\\\[?.]\\(?=[a-z]:)/i, '')
+    .replace(new RegExp(`^\\\\\\\\(?:${here})\\\\([a-z])\\$(?=\\\\|$)`, 'i'), '$1:');
+}
+
+const within = (root: string, p: string) => {
+  const rel = relative(root, p);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+};
+
 /** True when the path sits inside one of the folders the user granted this bot. */
 export function isInsideAllowed(path: string, allowed: string[] | undefined): boolean {
   if (!allowed || allowed.length === 0 || !path) return false;
-  const target = normalizePath(path);
+  const target = plainPath(path);
   // A bare word is not a path; resolving it against the process cwd would grant far too much.
   if (!isAbsolute(target)) return false;
-  const within = (root: string, p: string) => {
-    const rel = relative(root, p);
-    return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
-  };
   // Both as written and as it really is: a junction inside a granted folder leads anywhere at all.
-  return allowed.some((root) => within(normalizePath(root), target) && within(realPath(normalizePath(root)), realPath(target)));
+  return allowed.map(plainPath).some((root) => within(root, target) && within(realPath(root), realPath(target)));
+}
+
+/** True when the path leads into the folder by any reading of it, a relative one included. */
+function mayReach(path: string, folder: string): boolean {
+  if (!path) return false;
+  const target = resolve(plainPath(path));
+  const root = plainPath(folder);
+  return within(root, target) || within(realPath(root), realPath(target));
 }
 
 /** The path with every link on the way followed, down to the part that does not exist yet. */
@@ -491,6 +510,7 @@ function realPath(path: string): string {
 /** Effects that stop for the user on an otherwise open surface, and why, in the words on the card. */
 const STOPS: Partial<Record<Intent, string>> = {
   commit: 'This is the step that sends, buys, deletes or signs.',
+  upload: 'This hands a file from the box to a website.',
   reach_private: 'This address is on your own computer or network, not on the web.',
   send_out: 'This address is not one the bot was given, and it is long enough to carry data out.',
   agent_control: 'This changes what another of your bots is told to do.',
@@ -534,7 +554,7 @@ export function decideDetailed(
   // run it unasked has the whole machine.
   const granted = surface !== 'external_shell' && isInsideAllowed(action.path ?? '', agent?.allowedPaths);
 
-  if (surface === 'external_shell' || surface === 'external_read') {
+  if (surface === 'external_shell' || surface === 'external_read' || surface === 'file_write') {
     const mode = agent?.localExecution && agent.localExecution !== 'inherit' ? agent.localExecution : settings.localExecution;
     if (mode === 'never') {
       return { decision: 'deny', source: 'mode', matched: null, reason: 'This bot is not allowed to touch your computer.' };
@@ -546,7 +566,8 @@ export function decideDetailed(
     if (granted) {
       return { decision: 'allow', source: 'granted', matched: action.path ?? null, reason: 'Inside a folder you granted this bot.' };
     }
-    if (mode === 'allow') {
+    // Commands and reading. A file put on the user's computer is still asked about outside a granted folder.
+    if (mode === 'allow' && surface !== 'file_write') {
       return rule
         ? { decision: rule.decision, source: 'rule', matched: rule.when, reason: `Your rule "${rule.when}" applies.` }
         : { decision: 'allow', source: 'mode', matched: null, reason: 'You allow bots to work on your computer.' };
@@ -629,6 +650,7 @@ function browserIntent(action: string): Intent {
   if (action === 'navigate') return 'navigate';
   if (action === 'click') return 'activate';
   if (action === 'type' || action === 'press') return 'type';
+  if (action === 'upload') return 'upload';
   return 'read';
 }
 
@@ -675,7 +697,7 @@ function describe(toolName: string, args: Record<string, unknown>, boxDir: strin
       const what = toolName === 'WebFetch' ? 'fetch' : pick('action') || 'read';
       const url = what === 'fetch' || what === 'navigate' ? webUrl(pick('url')) : undefined;
       return {
-        summary: url ? `Open ${url.host}` : `Browser: ${what}`,
+        summary: url ? `Open ${url.host}` : what === 'upload' ? `Give this page the file ${pick('path')}` : `Browser: ${what}`,
         detail: url?.href ?? (pick('selector') || pick('ref') || pick('text') || pick('key')),
         intent: url && isPrivateHost(url.hostname) ? 'reach_private' : browserIntent(what),
         ...(url ? { url: url.href } : {}),
@@ -734,23 +756,10 @@ function hostOf(url: string): string {
  * inside a string is not mistaken for the start of a comment.
  */
 export function stripComments(command: string): string {
-  return command
-    .replace(/<#[\s\S]*?(?:#>|$)/g, ' ')
-    .split('\n')
-    .map((line) => {
-      let quote: string | null = null;
-      for (let i = 0; i < line.length; i++) {
-        const ch = line[i]!;
-        if (quote) {
-          if (ch === quote) quote = null;
-          continue;
-        }
-        if (ch === '"' || ch === "'") quote = ch;
-        else if (ch === '#') return line.slice(0, i).trimEnd();
-      }
-      return line;
-    })
-    .join('\n')
+  return shellParts(command)
+    .map((part) => (part.kind === 'comment' ? ' ' : part.text))
+    .join('')
+    .replace(/[ \t]+$/gm, '')
     .trim();
 }
 

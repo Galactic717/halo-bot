@@ -1,6 +1,8 @@
 // What "Always allow" remembers about a command, and whether a later command is covered by it.
 // Pure, so the approval card in the renderer says exactly what the gate will do.
 
+import { isLive, shellParts } from './shelltext.ts';
+
 /**
  * Programs whose first argument says nothing about what they will do. Remembering `python` or
  * `node build.mjs` as a prefix would be permission to run any script, so these are remembered whole.
@@ -44,7 +46,9 @@ export function commandScope(command: string): CommandScope {
 
 /** Quoted text that PowerShell takes literally, blanked so a `;` in a commit message is not a second command. */
 function withoutLiterals(command: string): string {
-  return command.replace(/'[^']*'/g, "''").replace(/"[^"$`]*"/g, '""');
+  return shellParts(command)
+    .map((part) => (part.kind === 'code' || (part.kind === 'string' && isLive(part.text)) ? part.text : part.kind === 'comment' ? ' ' : "''"))
+    .join('');
 }
 
 /**
@@ -92,7 +96,7 @@ export type ApprovalScope =
  * "Send" on one page says nothing about "Send" on the next.
  */
 export function approvalScope(request: { command?: string; path?: string; url?: string; tool?: string; intent?: string }): ApprovalScope {
-  if (request.intent === 'commit') return { kind: 'none' };
+  if (request.intent === 'commit' || request.intent === 'upload') return { kind: 'none' };
   if (request.command) return { kind: 'command', ...commandScope(request.command) };
   if (request.path) {
     const folder = request.path.replace(/[\\/]+[^\\/]*$/, '');

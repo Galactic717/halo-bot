@@ -49,14 +49,14 @@ export const MESSAGING_TOOLS: Tool[] = [
       },
     },
     async run(ctx, args) {
-      const transcript = ctx.store.transcript(ctx.agentId);
+      const transcript = ctx.store.transcript(ctx.conversationId);
       const target = str(args.message_id)
         ? transcript.find((m) => m.id === str(args.message_id))
         : [...transcript].reverse().find((m) => m.role === 'user');
       if (!target) return { output: 'No such message.', isError: true };
-      const reactions = [...(target.reactions ?? []), str(args.emoji)];
-      ctx.store.updateMessage(ctx.agentId, target.id, { reactions });
-      ctx.emit({ type: 'message.patch', agentId: ctx.agentId, messageId: target.id, reactions });
+      const reactions = [...new Set([...(target.reactions ?? []), str(args.emoji)])];
+      ctx.store.updateMessage(ctx.conversationId, target.id, { reactions });
+      ctx.emit({ type: 'message.patch', agentId: ctx.conversationId, messageId: target.id, reactions });
       return { output: 'Reaction added.' };
     },
   },

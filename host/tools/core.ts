@@ -46,6 +46,8 @@ export interface RunnerPort {
 
 export interface ToolContext {
   agentId: string;
+  /** Where this is being said: the room, or the bot's own chat. */
+  conversationId: string;
   store: Store;
   emit: (event: HaloEvent) => void;
   sendMessage: (text: string, images?: { path: string; alt?: string }[]) => Message;

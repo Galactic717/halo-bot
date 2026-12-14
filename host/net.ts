@@ -48,7 +48,9 @@ export function carriesData(url: URL, seen: (text: string) => boolean): boolean 
   const payload = `${url.pathname.slice(1)}${url.search}${url.hash}${url.username}${url.password}`;
   const label = url.hostname.split('.').slice(0, -2).join('.');
   if (payload.length < ROOM_TO_CARRY && label.length < 60) return false;
-  return !seen(url.href) && !seen(decodeSafely(url.href)) && !seen(`${url.host}${url.pathname}${url.search}`);
+  // Without the scheme, as text often has it; but then nothing may ride along in the parts left out.
+  const bare = url.username || url.password || url.hash ? url.href : `${url.host}${url.pathname}${url.search}`;
+  return !seen(url.href) && !seen(decodeSafely(url.href)) && !seen(bare);
 }
 
 function decodeSafely(text: string): string {
@@ -131,4 +133,10 @@ export function decodePage(page: Fetched): string {
   } catch {
     return page.body.toString('utf8');
   }
+}
+
+/** Whether a text names this very host: `192.168.1.10` does not name `192.168.1.1`, nor `localhost:8080` plain `localhost`. */
+export function namesHost(text: string, host: string): boolean {
+  const name = host.replace(/[^\w]/g, '\\$&');
+  return new RegExp(`(?<![\\w.-])${name}(?![\\w-]|:\\d|\\.\\w)`, 'i').test(text);
 }

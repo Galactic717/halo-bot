@@ -126,8 +126,11 @@ export class MemoryStore {
     return readLines<Exchange>(this.queuePath());
   }
 
-  clearQueue() {
-    rmSync(this.queuePath(), { force: true });
+  /** Takes the first `count` off the queue and leaves what came after them. */
+  dequeue(count: number) {
+    const rest = this.queued().slice(count);
+    if (rest.length) writeFileSafe(this.queuePath(), rest.map((e) => `${JSON.stringify(e)}\n`).join(''));
+    else rmSync(this.queuePath(), { force: true });
   }
 
   forget(text: string) {

@@ -217,6 +217,7 @@ export class Workers {
   private async call(ctx: ToolContext, tool: Tool, args: Record<string, unknown>, signal: AbortSignal): Promise<string> {
     try {
       const gate = await this.host.gate(ctx.agentId, tool, args, signal);
+      if (signal.aborted) return 'Stopped.';
       return fenceToolResult(tool.schema.name, gate.allowed ? (await tool.run(ctx, args)).output : gate.output);
     } catch (error) {
       return `Failed: ${String((error as Error).message)}`;

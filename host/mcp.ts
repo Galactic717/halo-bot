@@ -119,8 +119,15 @@ class McpClient {
     this.spec = spec;
   }
 
-  async start(): Promise<void> {
-    if (this.state === 'ready' || this.state === 'starting') return;
+  /** Starting, for whoever needs it meanwhile to wait on. */
+  private starting: Promise<void> | null = null;
+
+  start(): Promise<void> {
+    if (this.state === 'ready') return Promise.resolve();
+    return (this.starting ??= this.launch().finally(() => (this.starting = null)));
+  }
+
+  private async launch(): Promise<void> {
     this.state = 'starting';
     delete this.error;
     try {
@@ -328,8 +335,14 @@ class RemoteClient {
     this.remote = new RemoteMcp(spec, auth);
   }
 
-  async start(): Promise<void> {
-    if (this.state !== 'stopped' && this.state !== 'error') return;
+  private starting: Promise<void> | null = null;
+
+  start(): Promise<void> {
+    if (this.state === 'ready' || this.state === 'needs_sign_in') return Promise.resolve();
+    return (this.starting ??= this.open().finally(() => (this.starting = null)));
+  }
+
+  private async open(): Promise<void> {
     this.state = 'starting';
     delete this.error;
     try {
@@ -591,6 +604,7 @@ export class McpManager {
     for (const spec of this.getSpecs()) {
       const prefix = `${TOOL_PREFIX}${spec.id}__`.replace(/[^a-zA-Z0-9_]/g, '_');
       if (!name.startsWith(prefix)) continue;
+      if (spec.enabled === false) return refuse(`The user has paused the plugin ${spec.name}.`);
       const client = this.client(spec);
       if (client.state !== 'ready') await client.start();
       if (client.state !== 'ready') return refuse(`Plugin ${spec.name} is not running: ${client.error ?? 'unknown error'}`);

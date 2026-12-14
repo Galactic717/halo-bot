@@ -83,24 +83,29 @@ export class Approvals {
    * A question used to hold the whole turn for as long as nobody was looking, so a bot asked to do ten
    * things at night stopped at the first that needed a yes.
    */
-  ask(input: NewQuestion, call: HeldCall, patienceMs: number): Promise<ApprovalDecision | 'set aside'> {
+  ask(input: NewQuestion, call: HeldCall, patienceMs: number, signal?: AbortSignal): Promise<ApprovalDecision | 'set aside'> {
+    if (signal?.aborted) return Promise.resolve('stopped');
     const agentName = this.store.getAgent(input.agentId)?.name ?? 'this bot';
     const request: ApprovalRequest = { ...input, agentName, question: QUESTIONS[input.surface](agentName), id: randomUUID(), createdAt: Date.now() };
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         const held = this.waiting.get(request.id);
         if (!held) return;
+        held.settle?.('set aside');
         delete held.settle;
         this.persist();
-        resolve('set aside');
       }, patienceMs);
       timer.unref?.();
+      // Whoever asked was stopped: the card goes with them, and can no longer be said yes to.
+      const onAbort = () => this.resolve(request.id, 'stopped');
       const settle = (answer: ApprovalDecision | 'set aside') => {
         clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
         resolve(answer);
       };
       // Registered before it is announced: a listener that answers at once must find it here.
       this.waiting.set(request.id, { request, call, settle });
+      signal?.addEventListener('abort', onAbort, { once: true });
       this.emit({ type: 'approval', approval: request });
     });
   }

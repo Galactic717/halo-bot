@@ -86,8 +86,9 @@ export function nameCommits(role: string, name: string): boolean {
 export function browserCommits(action: string, key: string, control: PageControl | undefined): boolean {
   if (!control) return false;
   if (action === 'click') return nameCommits(control.role, control.name);
-  if (action === 'press' && /^(?:enter|return|space| )$/i.test(key)) {
-    if (PRESSES_BUTTON.test(control.role)) return nameCommits(control.role, control.name);
+  // Ctrl+Enter is how half the composers on the web send.
+  if (action === 'press' && /(?:^|\+)(?:enter|return|space| )$/i.test(key)) {
+    if (PRESSES_BUTTON.test(control.role) || control.role.startsWith('link')) return nameCommits(control.role, control.name);
     if (control.search) return false;
     return control.composer === true || nameCommits('button', control.submits ?? '');
   }

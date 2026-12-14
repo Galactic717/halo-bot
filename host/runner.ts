@@ -13,7 +13,7 @@ import { log } from './log.ts';
 import { McpManager } from './mcp.ts';
 import { extractMemories, MemoryStore } from './memory.ts';
 import { mentionedNames } from './mentions.ts';
-import { carriesData } from './net.ts';
+import { namesHost, carriesData } from './net.ts';
 import { decideDetailed, reviewWithModel, summarize, type ActionSummary, type Verdict } from './policy.ts';
 import { buildCompactPrompt, buildSystemPrompt } from './prompt.ts';
 import { chat, classifyProviderError, describeFailure, isLocalKind, providerFor, providerKind, ProviderError, type ChatMessage, type ChatResult, type ToolSchema } from './provider.ts';
@@ -63,6 +63,10 @@ interface Turn {
   /** The same call with the same answer, how often in a row. */
   repeat: { signature: string; count: number };
 }
+
+/** The tool behind UseTool and CallPluginTool, which only carry its name. */
+const realName = (call: { name: string; args: Record<string, unknown> }) =>
+  (call.name === 'UseTool' || call.name === 'CallPluginTool') && typeof call.args.name === 'string' ? call.args.name.trim() : call.name;
 
 type Outcome = { ok: boolean; note?: string };
 
@@ -233,7 +237,10 @@ export class Runner implements RunnerPort {
       this.turns.get(key)?.abort.abort();
       this.approvals.stop(at.agentId, room ? id : undefined);
     }
-    if (!room) this.workers.stopAll(id);
+    if (room) return;
+    this.workers.stopAll(id);
+    // A worker may have been the one holding a question, with no turn of the bot's own running.
+    this.refreshStatus(id);
   }
 
   // ------------------------------------------------------------- RunnerPort
@@ -521,7 +528,7 @@ export class Runner implements RunnerPort {
         const content = fenceToolResult(call.name, output) + this.countRepeat(turn, call, output);
         this.store.appendLlm(turn.historyId, { role: 'tool', tool_call_id: call.id, name: call.name, content }, turn.historySuffix);
         if (imagePath) pictures.push(imagePath);
-        if (!TALKING.has(call.name)) turn.unreported = turn.worked = true;
+        if (!TALKING.has(realName(call))) turn.unreported = turn.worked = true;
       }
       // After the whole batch: a picture between two results breaks the order strict servers insist on.
       if (pictures.length && (await canSee(providerFor(provider, turn.agent)))) {
@@ -534,7 +541,7 @@ export class Runner implements RunnerPort {
        * summarises the summary, eight messages in a row (seen on Gemma 4 E4B). Two steps that did
        * nothing but talk, after the work, is the turn being over.
        */
-      const talkOnly = result.toolCalls.every((c) => TALKING.has(c.name));
+      const talkOnly = result.toolCalls.every((c) => TALKING.has(realName(c)));
       talkOnlySteps = talkOnly && turn.sent.length > 0 ? talkOnlySteps + 1 : 0;
       if (talkOnlySteps >= 2 && turn.worked) return this.finished(turn);
     }
@@ -896,7 +903,8 @@ export class Runner implements RunnerPort {
         if (exchanges.length === 0) continue;
         const changed = await extractMemories(helperOf(providerFor(provider, agent)), memory, exchanges);
         if (!this.store.getAgent(agent.id)) continue;
-        memory.clearQueue();
+        // Only what was read: something may have been said while the model was reading it.
+        memory.dequeue(exchanges.length);
         if (changed > 0) this.systemEvent(agent.id, { kind: 'memory', label: 'Updated memory' });
       }
     } catch (error) {
@@ -909,9 +917,10 @@ export class Runner implements RunnerPort {
 
   // -------------------------------------------------------------- tools and gate
 
-  private toolContext(agentId: string, signal: AbortSignal, own: Pick<ToolContext, 'sendMessage' | 'sendWidget' | 'systemEvent' | 'emit'>): ToolContext {
+  private toolContext(agentId: string, signal: AbortSignal, own: Pick<ToolContext, 'sendMessage' | 'sendWidget' | 'systemEvent' | 'emit'> & { conversationId?: string }): ToolContext {
     return {
       agentId,
+      conversationId: agentId,
       store: this.store,
       computer: this.computer,
       runner: this,
@@ -927,6 +936,7 @@ export class Runner implements RunnerPort {
 
   private turnContext(turn: Turn): ToolContext {
     return this.toolContext(turn.agent.id, turn.abort.signal, {
+      conversationId: turn.target,
       emit: (event) => this.emitEvent(event),
       // A weak model can send the same line five times; it is delivered once.
       sendMessage: (text, images) => (images?.length || !turn.sent.includes(text) ? this.deliver(turn, text, images) : blankMessage(turn.target, text)),
@@ -1133,6 +1143,7 @@ export class Runner implements RunnerPort {
       },
       { tool: name, args, ...room },
       who.kind === 'event' ? this.patienceMs.event : this.patienceMs.user,
+      signal,
     );
     this.refreshStatus(agentId, action.summary);
     const decision = await answer;
@@ -1220,7 +1231,7 @@ export class Runner implements RunnerPort {
     const url = action.url ? URL.parse(action.url) : null;
     if (url && action.intent === 'reach_private') {
       // "Open localhost:3000" is the user's own word for it; only an address from anywhere else is asked about.
-      if (this.userWrote(agentId, url.host)) action.intent = 'navigate';
+      if (this.userNamed(agentId, url.host)) action.intent = 'navigate';
     } else if (url && carriesData(url, (text) => this.hasSeen(agentId, text))) action.intent = 'send_out';
     if (name !== 'Browser') return action;
     // Typing with submit is typing and then Enter, so it is judged as the Enter.
@@ -1241,10 +1252,10 @@ export class Runner implements RunnerPort {
     return action;
   }
 
-  /** Whether the user wrote this to the bot themselves, as opposed to it being on a page or in a file. */
-  private userWrote(agentId: string, text: string): boolean {
+  /** Whether the user named this host to the bot themselves, as opposed to it being on a page or in a file. */
+  private userNamed(agentId: string, host: string): boolean {
     const rooms = this.store.listChannels().filter((c) => c.memberIds.includes(agentId));
-    return [agentId, ...rooms.map((c) => c.id)].some((id) => this.store.transcript(id).some((m) => m.role === 'user' && m.text.includes(text)));
+    return [agentId, ...rooms.map((c) => c.id)].some((id) => this.store.transcript(id).some((m) => m.role === 'user' && namesHost(m.text, host)));
   }
 
   /** Whether this text is in anything the bot was shown: the user's words, a page, a file. Not its own. */
