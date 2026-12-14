@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, appendFileSync, readdirSync, rmSync, cpSync } from 'node:fs';
+import { existsSync, mkdirSync, appendFileSync, readdirSync, rmSync, cpSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Agent, Channel, Message, Routine, Settings, Todo, UsageRow } from './types.ts';
@@ -466,6 +466,13 @@ export class Store {
 
   usage(sinceMs: number): UsageRow[] {
     return readLines<UsageRow>(this.usagePath).filter((row) => row.at >= sinceMs);
+  }
+
+  /** Drops rows older than the longest period Usage can show, once there are enough to matter. */
+  trimUsage(maxBytes = 4 * 1024 * 1024) {
+    if (!existsSync(this.usagePath) || statSync(this.usagePath).size < maxBytes) return;
+    const kept = this.usage(Date.now() - 92 * 86_400_000);
+    writeFileSafe(this.usagePath, kept.map((row) => `${JSON.stringify(row)}\n`).join(''));
   }
 
   deleteMessage(conversationId: string, messageId: string) {

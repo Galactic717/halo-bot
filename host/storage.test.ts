@@ -4,7 +4,10 @@ import assert from 'node:assert/strict';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { AuditLog } from './audit.ts';
 import { compactHistory, estimateTokens, repairHistory, trimOldResults } from './history.ts';
+import { CLIENT_INFO } from './mcp-http.ts';
+import { MemoryStore } from './memory.ts';
 import { mentionedNames } from './mentions.ts';
 import { carriesData, isPrivateHost, webUrl } from './net.ts';
 import { dangerFinding, hardlineFinding, isInsideAllowed } from './policy.ts';
@@ -228,3 +231,53 @@ test('nothing temporary is left behind by a save', temp((root) => {
   store.saveSettings({ theme: 'dark' });
   assert.deepEqual(readdirSync(root).filter((f) => f.endsWith('.tmp')), []);
 }));
+
+test('editing one line of a bot\'s memory leaves the rest as old as it was', temp((root) => {
+  const store = new Store(root);
+  const memory = new MemoryStore(store, store.createAgent({ name: 'A' }).id);
+  const day = Date.UTC(2026, 2, 5);
+  memory.add('profile', 'Lives in Kyiv', day);
+  memory.add('log', 'Is writing a thesis', day);
+  memory.importText(memory.exportText().replace('Kyiv', 'Lviv') + 'note: likes tea\n');
+  const facts = new Map(memory.list().map((f) => [f.text, f]));
+  assert.equal(facts.get('Is writing a thesis')!.createdAt, day);
+  assert.ok(facts.get('Lives in Lviv')!.createdAt > day);
+  assert.equal(facts.get('likes tea')!.tier, 'note');
+  assert.equal(facts.size, 3);
+}));
+
+test('a long profile does not eat the window: the newest facts stay', temp((root) => {
+  const store = new Store(root);
+  const memory = new MemoryStore(store, store.createAgent({ name: 'A' }).id);
+  memory.importText(Array.from({ length: 60 }, (_, i) => `profile: fact ${i} ${'x'.repeat(400)}`).join('\n'));
+  const text = memory.render();
+  assert.ok(text.length < 7500, `${text.length}`);
+  assert.match(text, /fact 59 /);
+  assert.doesNotMatch(text, /fact 2 /);
+  assert.match(text, /older facts about the user/);
+}));
+
+test('an activity log with its end cut off no longer counts as whole', temp((root) => {
+  const log = new AuditLog(root);
+  const row = (n: number) => ({ at: n, agentId: 'a', agentName: 'A', tool: 'Shell', surface: 'shell' as const, summary: `row ${n}`, detail: '', outcome: 'allowed' as const, source: 'user' as const, matched: 'once' });
+  for (let n = 1; n <= 4; n++) log.write(row(n));
+  assert.equal(log.verify().intact, true);
+  const path = join(root, 'audit.jsonl');
+  const lines = readFileSync(path, 'utf8').trimEnd().split('\n');
+  writeFileSync(path, `${lines.slice(0, 2).join('\n')}\n`);
+  assert.match((new AuditLog(root).verify() as { reason?: string }).reason ?? '', /newest rows are missing/);
+}));
+
+test('old usage rows go once there are many, recent ones stay', temp((root) => {
+  const store = new Store(root);
+  const row = (at: number) => ({ at, agentId: 'a', model: 'm', promptTokens: 1, completionTokens: 1, seconds: 1 });
+  writeFileSync(join(root, 'usage.jsonl'), [row(1), row(2), row(Date.now())].map((r) => JSON.stringify(r)).join('\n'));
+  store.trimUsage();
+  assert.equal(store.usage(0).length, 3, 'a small file is left alone');
+  store.trimUsage(10);
+  assert.equal(store.usage(0).length, 1);
+}));
+
+test('Halo tells plugins the version it really is', () => {
+  assert.equal(CLIENT_INFO.version, (JSON.parse(readFileSync('package.json', 'utf8')) as { version: string }).version);
+});

@@ -63,6 +63,7 @@ const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: Dword = 9;
 const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: Dword = 0x0000_2000;
 const JOB_OBJECT_LIMIT_ACTIVE_PROCESS: Dword = 0x0000_0008;
 const JOB_OBJECT_LIMIT_PROCESS_MEMORY: Dword = 0x0000_0100;
+const JOB_OBJECT_LIMIT_JOB_MEMORY: Dword = 0x0000_0200;
 
 const INFINITE: Dword = 0xFFFF_FFFF;
 const WAIT_TIMEOUT: Dword = 258;
@@ -89,6 +90,8 @@ const HRESULT_ALREADY_EXISTS: Hresult = 0x8007_00B7u32 as Hresult;
 const MAX_PROCESSES: Dword = 64;
 /// Enough for a real toolchain, not enough to take the machine down by allocating.
 const MAX_PROCESS_MEMORY: usize = 4 * 1024 * 1024 * 1024;
+/// And all of them together: sixty-four processes of four gigabytes each would take it down too.
+const MAX_JOB_MEMORY: usize = 8 * 1024 * 1024 * 1024;
 
 /// internetClient and privateNetworkClientServer: outbound to the internet and the LAN.
 const NETWORK_CAPABILITIES: [&str; 2] = ["S-1-15-3-1", "S-1-15-3-3"];
@@ -576,9 +579,13 @@ unsafe fn bounded_job() -> Handle {
     }
     let mut limits: JobObjectExtendedLimitInformation = core::mem::zeroed();
     limits.basic_limit_information.limit_flags =
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+            | JOB_OBJECT_LIMIT_PROCESS_MEMORY
+            | JOB_OBJECT_LIMIT_JOB_MEMORY;
     limits.basic_limit_information.active_process_limit = MAX_PROCESSES;
     limits.process_memory_limit = MAX_PROCESS_MEMORY;
+    limits.job_memory_limit = MAX_JOB_MEMORY;
     if SetInformationJobObject(
         job,
         JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,

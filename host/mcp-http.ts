@@ -47,7 +47,8 @@ class McpError extends Error {
 
 const MODERN_VERSION = '2026-07-28' as const;
 const DEFAULT_LEGACY = '2025-11-25';
-const CLIENT_INFO = { name: 'Halo Bot', version: '0.1.0' };
+/** How Halo introduces itself to a plugin. The version is checked against package.json by a test. */
+export const CLIENT_INFO = { name: 'Halo Bot', version: '0.2.0' };
 const MAX_TOOL_PAGES = 20;
 const CODE_UNSUPPORTED_VERSION = -32022;
 const MODERN_ERROR_CODES = new Set([-32020, -32021, CODE_UNSUPPORTED_VERSION]);

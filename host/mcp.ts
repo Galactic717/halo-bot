@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ToolSchema } from './provider.ts';
 import { log } from './log.ts';
-import { NeedsSignIn, RemoteMcp, type RemoteSpec } from './mcp-http.ts';
+import { CLIENT_INFO, NeedsSignIn, RemoteMcp, type RemoteSpec } from './mcp-http.ts';
 import type { RemoteAuth } from './mcp-oauth.ts';
 import { pluginOnlyReads, type ToolHints } from './risk.ts';
 import { killTree } from './tools/core.ts';
@@ -168,7 +168,7 @@ class McpClient {
       await this.request('initialize', {
         protocolVersion: '2025-06-18',
         capabilities: {},
-        clientInfo: { name: 'Halo Bot', version: '0.1.0' },
+        clientInfo: CLIENT_INFO,
       });
       this.notify('notifications/initialized', {});
       this.tools = [];

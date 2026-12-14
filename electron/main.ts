@@ -970,6 +970,7 @@ if (!app.requestSingleInstanceLock()) {
     refusePermissions();
     log('info', 'app.start', { version: app.getVersion(), electron: process.versions.electron, platform: `${process.platform} ${process.arch}` });
     store = new Store(app.getPath('userData'), secretCodec());
+    store.trimUsage();
     createWindow();
     mcp = new McpManager(
       () => store.getSettings().plugins as McpServerSpec[],

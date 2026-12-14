@@ -1,7 +1,7 @@
 {
   "name": "halo-bot",
   "productName": "Halo Bot",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Halo Bot — AI teammates you can give real work to, running on your own Windows machine",
   "private": true,
   "type": "module",
@@ -56,6 +56,7 @@
     },
     "files": [
       "dist/**/*",
+      "!dist/**/*.map",
       "build/icon.png",
       "package.json"
     ],

@@ -17,6 +17,7 @@ const MAX_FACT_CHARS = 500;
 const PROMPT_RECENT_LIMIT = 30;
 const PROMPT_CHAR_BUDGET = 4000;
 const PROFILE_LIMIT = 100;
+const PROFILE_CHAR_BUDGET = 6000;
 const HALF_LIFE_DAYS = 30;
 const DAY_MS = 86_400_000;
 
@@ -97,14 +98,20 @@ export class MemoryStore {
     const existing = this.list();
     if (existing.some((f) => f.text.toLowerCase() === clean.toLowerCase())) return;
     if (tier === 'profile') {
-      const kept = existing.filter((f) => f.tier === 'profile').slice(-(PROFILE_LIMIT - 1));
-      const lines = [...kept, { tier, text: clean, createdAt: now }].map(
-        (f) => `- (${new Date(f.createdAt).toISOString().slice(0, 10)}) ${f.text}`,
-      );
-      writeFileSafe(this.profilePath(), `# Profile\n\n${lines.join('\n')}\n`);
+      this.writeProfile([...existing.filter((f) => f.tier === 'profile'), { tier, text: clean, createdAt: now }]);
       return;
     }
     appendFileSync(this.logPath(), `${JSON.stringify({ tier, text: clean, createdAt: now })}\n`, 'utf8');
+  }
+
+  private writeProfile(facts: MemoryFact[]) {
+    const lines = facts.slice(-PROFILE_LIMIT).map((f) => `- (${new Date(f.createdAt).toISOString().slice(0, 10)}) ${f.text}`);
+    writeFileSafe(this.profilePath(), `# Profile\n\n${lines.join('\n')}\n`);
+  }
+
+  private replaceAll(facts: MemoryFact[]) {
+    this.writeProfile(facts.filter((f) => f.tier === 'profile'));
+    writeFileSafe(this.logPath(), facts.filter((f) => f.tier !== 'profile').map((f) => `${JSON.stringify(f)}\n`).join(''));
   }
 
   private queuePath() { return join(this.dir, 'pending.jsonl'); }
@@ -125,16 +132,7 @@ export class MemoryStore {
 
   forget(text: string) {
     const target = text.trim().toLowerCase();
-    const kept = this.list().filter((f) => f.text.toLowerCase() !== target);
-    const profile = kept.filter((f) => f.tier === 'profile');
-    writeFileSafe(
-      this.profilePath(),
-      `# Profile\n\n${profile.map((f) => `- (${new Date(f.createdAt).toISOString().slice(0, 10)}) ${f.text}`).join('\n')}\n`,
-    );
-    writeFileSafe(
-      this.logPath(),
-      kept.filter((f) => f.tier !== 'profile').map((f) => JSON.stringify(f)).join('\n') + '\n',
-    );
+    this.replaceAll(this.list().filter((f) => f.text.toLowerCase() !== target));
   }
 
   /**
@@ -152,17 +150,22 @@ export class MemoryStore {
     return lines.length ? `${lines.join('\n')}\n` : '';
   }
 
-  /** Replaces the whole memory from the text form. Unknown lines are kept as log facts. */
+  /**
+   * Replaces the whole memory from the text form. Unknown lines are kept as log facts, and a fact that
+   * was there before keeps the day it was learned: editing one line used to make everything look new.
+   */
   importText(text: string) {
-    writeFileSafe(this.profilePath(), '# Profile\n\n');
-    writeFileSafe(this.logPath(), '');
+    const learned = new Map(this.list().map((f) => [f.text.toLowerCase(), f.createdAt]));
+    const facts = new Map<string, MemoryFact>();
     for (const raw of text.split('\n')) {
       const line = raw.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').trim();
       if (!line || line.startsWith('#')) continue;
       const m = /^(profile|log|note)\s*:\s*(.+)$/i.exec(line);
-      if (m) this.add(m[1]!.toLowerCase() as MemoryTier, m[2]!.trim());
-      else this.add('log', line.replace(/^\(\d{4}-\d{2}-\d{2}\)\s*/, ''));
+      const fact = (m ? m[2]! : line.replace(/^\(\d{4}-\d{2}-\d{2}\)\s*/, '')).trim().slice(0, MAX_FACT_CHARS);
+      const key = fact.toLowerCase();
+      if (fact && !facts.has(key)) facts.set(key, { tier: (m ? m[1]!.toLowerCase() : 'log') as MemoryTier, text: fact, createdAt: learned.get(key) ?? Date.now() });
     }
+    this.replaceAll([...facts.values()]);
   }
 
   render(): string {
@@ -177,8 +180,13 @@ export class MemoryStore {
       'This is the recent part. SearchMemory finds older facts and anything said in this chat before.',
     ];
     if (profile.length > 0) {
+      // A hundred facts of five hundred characters would be most of a small model's window. The newest
+      // ones stay, in the order they were learned.
+      let room = PROFILE_CHAR_BUDGET;
+      const shown = profile.filter((_, i) => (room -= profile.at(-1 - i)!.text.length) >= 0 || i === 0).length;
+      if (shown < profile.length) lines.push('', `(${profile.length - shown} older facts about the user; SearchMemory finds them.)`);
       lines.push('', 'About the user:');
-      for (const f of profile) lines.push(factLine(f));
+      for (const f of profile.slice(-shown)) lines.push(factLine(f));
     }
     if (rest.length > 0) {
       lines.push('', 'Recently:');
