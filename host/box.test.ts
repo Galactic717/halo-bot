@@ -197,3 +197,30 @@ test('a bot can rename, move and delete files in its own box, the host\'s and it
   assert.deepEqual(readdirSync(box).filter((n) => !n.startsWith('.')).sort(), ['kept.txt', 'logs']);
   assert.deepEqual(readdirSync(join(box, 'logs')).sort(), ['a.log', 'b.log']);
 });
+
+const SOURCE = 'ім’я,місто\nОлена,Київ\nАндрій,Львів\n';
+const ROUND_TRIP =
+  "$l = Get-Content a.csv; $l | Set-Content b.csv; (Import-Csv a.csv)[1].'місто' | Add-Content b.csv; (Get-Content wide.txt) + '!' | Add-Content b.csv; " +
+  "$env:HALO_T = 'ok'; Get-Content env:HALO_T; (Select-String -Path a.csv -Pattern 'Львів').Line";
+
+function encodingFolder(dir: string): string {
+  writeFileSync(join(dir, 'a.csv'), SOURCE);
+  writeFileSync(join(dir, 'wide.txt'), Buffer.from('﻿Їжак', 'utf16le'));
+  return dir;
+}
+
+/** Reading in one encoding and writing in the other turned every list in Ukrainian into nonsense, for good. */
+function survived(dir: string, out: string) {
+  assert.equal(readFileSync(join(dir, 'b.csv'), 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'), `${SOURCE}Львів\nЇжак!\n`);
+  assert.match(out, /ok\s+Андрій,Львів/);
+}
+
+test('text that is not Latin survives being read and written by a command in the box', { skip }, () => {
+  const box = encodingFolder(newBox());
+  survived(box, inBox(box, ROUND_TRIP));
+});
+
+test('and by one on the user\'s computer', { skip: process.platform !== 'win32' }, async () => {
+  const dir = encodingFolder(mkdtempSync(join(tmpdir(), 'halo-enc-')));
+  survived(dir, (await runShell(ROUND_TRIP, dir, new AbortController().signal)).out);
+});

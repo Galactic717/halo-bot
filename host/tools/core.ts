@@ -238,7 +238,11 @@ export function runShell(
  * Windows PowerShell writes a redirected stream in the console's old code page, where everything that is
  * not Latin comes out as question marks and boxes. Said once, in front of the user's own command.
  */
-const UTF8_OUTPUT = '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding; ';
+const UTF8_OUTPUT =
+  '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding; ' +
+  // Files too, and reading as well as writing: read in one encoding and written in the other, a list in
+  // Ukrainian comes back as nonsense and the original is gone. The box's helper does the same.
+  "foreach ($c in 'Get-Content','Import-Csv','Select-String','Set-Content','Add-Content','Out-File','Export-Csv') { $PSDefaultParameterValues[\"${c}:Encoding\"] = 'utf8' }; ";
 
 /** Ends a process and everything it started. Killing only the shell leaves its build or its server running. */
 export function killTree(child: ChildProcess) {

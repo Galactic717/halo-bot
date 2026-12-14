@@ -79,7 +79,10 @@ export const WORKSPACE_TOOLS: Tool[] = [
     async run(ctx, args) {
       const p = boxPath(ctx, str(args.path));
       mkdirSync(dirname(p), { recursive: true });
-      writeFileSync(p, str(args.content), 'utf8');
+      // Windows PowerShell takes a script without a mark at the start for the old code page, and every letter
+      // in it that is not Latin for something else.
+      const mark = /\.psm?1$/i.test(p) && /[^ -~\s]/.test(str(args.content)) ? '\uFEFF' : '';
+      writeFileSync(p, mark + str(args.content), 'utf8');
       return { output: `Wrote ${str(args.content).length} characters to ${relative(ctx.store.boxDir(ctx.agentId), p) || basename(p)}` };
     },
   },
