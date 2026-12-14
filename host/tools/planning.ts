@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import type { Message, Routine, RoutineTrigger, Todo } from '../types.ts';
 import type { MemoryFact, MemoryTier } from '../memory.ts';
 // Type-only on the way back (scheduler imports Runner as a type), so this is not a runtime cycle.
-import { clampTrigger, enabledSlot, MIN_INTERVAL_MINUTES } from '../scheduler.ts';
+import { enabledSlot } from '../scheduler.ts';
+import { clampTrigger, MIN_INTERVAL_MINUTES } from '../triggers.ts';
 import { str, type Tool } from './core.ts';
 
 export const PLANNING_TOOLS: Tool[] = [

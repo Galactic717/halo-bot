@@ -5,8 +5,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { botOn } from './fixtures/scripted.ts';
-import { keepRuns, NEVER, nextRunForTrigger, Scheduler } from './scheduler.ts';
+import { keepRuns, Scheduler } from './scheduler.ts';
 import { Store } from './store.ts';
+import { NEVER, nextRunForTrigger } from './triggers.ts';
 import type { Routine, RoutineRun, RoutineTrigger } from './types.ts';
 
 const utc = (iso: string) => Date.parse(iso);

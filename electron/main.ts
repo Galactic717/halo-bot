@@ -5,7 +5,8 @@ import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, copyFi
 import { randomUUID } from 'node:crypto';
 import { Store } from '../host/store';
 import { Runner } from '../host/runner';
-import { Scheduler, clampTriggers, enabledSlot, nextRun } from '../host/scheduler';
+import { enabledSlot, Scheduler } from '../host/scheduler';
+import { clampTriggers, nextRun } from '../host/triggers';
 import { Computer, keepPagesAwake } from './computer';
 import { buildPortableBot, parsePortableBot } from '../host/portable';
 import { McpManager, type McpServerSpec } from '../host/mcp';

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Agent, Routine, RoutineTrigger } from '../../host/types';
-import { checkEndpoint } from '../../host/agui';
+import { checkEndpoint } from '../../host/endpoint';
 import { PERSONAS } from '../../host/personas';
-import { clampTrigger, MIN_INTERVAL_MINUTES } from '../../host/scheduler';
+import { clampTrigger, MIN_INTERVAL_MINUTES } from '../../host/triggers';
 import { Avatar, AVATAR_COLORS } from './Avatar';
 import {
   ChevronLeftIcon,
