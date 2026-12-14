@@ -36,7 +36,8 @@ export function Chat({ conversationId, agent, channel, members, allAgents, appro
   const [showSteps, setShowSteps] = useState(false);
   const [insert, setInsert] = useState<string>();
   const name = channel?.name ?? agent?.name ?? '';
-  const busy = (channel ? members : agent ? [agent] : []).filter((a) => a.status === 'working');
+  // Waiting for an answer is still in the middle of something, and can be stopped.
+  const busy = (channel ? members : agent ? [agent] : []).filter((a) => a.status === 'working' || a.status === 'waiting');
 
   const send = useCallback(async (text: string, files: NonNullable<Message['attachments']> = []) => void (await window.halo.send(conversationId, text, files)), [conversationId]);
   const quote = useCallback((text: string) => setInsert(`> ${text.slice(0, 500).replace(/\n/g, '\n> ')}\n`), []);

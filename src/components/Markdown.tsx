@@ -4,12 +4,15 @@ import remarkGfm from 'remark-gfm';
 
 const PLUGINS = [remarkGfm];
 
-/** Shows a file from the box of the bot on screen. */
-export const OpenFile = createContext<(path: string) => void>(() => {});
+/** Shows a file from a bot's box: the bot on screen, or the one named, for a room with several. */
+export const OpenFile = createContext<(path: string, agentId?: string) => void>(() => {});
+/** Whose words are being shown, so that a file they mention is looked for in their box. */
+export const Speaker = createContext<string | undefined>(undefined);
 
 /** The window never follows a link itself: the user's own browser does, and a file of the bot's opens here. */
 function Link({ href = '', children }: { href?: string; children?: ReactNode }) {
   const openFile = useContext(OpenFile);
+  const speaker = useContext(Speaker);
   return (
     <a
       href={href}
@@ -17,7 +20,7 @@ function Link({ href = '', children }: { href?: string; children?: ReactNode }) 
       onClick={(e) => {
         e.preventDefault();
         if (/^[a-z][a-z+.-]+:/i.test(href)) void window.halo.openPath(href);
-        else if (href && !href.startsWith('#')) openFile(decodeURI(href).replace(/^\.?\//, ''));
+        else if (href && !href.startsWith('#')) openFile(decodeURI(href).replace(/^\.?\//, ''), speaker);
       }}
     >
       {children}

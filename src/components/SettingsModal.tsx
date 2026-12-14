@@ -400,12 +400,11 @@ function Model({ settings, onSave }: { settings: Settings; onSave: SettingsModal
       {provider.baseUrl.includes('openrouter.ai') && (
         <div className="field">
           <label>Fallback models</label>
-          <input
-            className="input"
+          <TextSetting
             value={(provider.fallbackModels ?? []).join(', ')}
             placeholder="nvidia/nemotron-3-super-120b-a12b:free"
-            onChange={(e) => setProvider({ ...provider, fallbackModels: e.target.value.split(',').map((m) => m.trim()).filter(Boolean) })}
-            onBlur={() => commit({})}
+            aria-label="Fallback models"
+            onSave={(text) => commit({ fallbackModels: text.split(',').map((m) => m.trim()).filter(Boolean) })}
           />
           <div className="setting-row__desc">Tried in order when the main model is rate limited or failing — free models often are. Usage shows which one answered.</div>
         </div>

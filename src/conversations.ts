@@ -124,7 +124,10 @@ export async function loadMore(id: string): Promise<void> {
   if (reading.has(id) || (view.loaded && !view.more)) return;
   reading.add(id);
   try {
-    const page = await window.halo.transcript(id, view.loaded ? view.messages[0]?.id : undefined);
+    const before = view.loaded ? view.messages[0]?.id : undefined;
+    const page = await window.halo.transcript(id, before);
+    // Left and trimmed meanwhile: these would go in above a gap. Scrolling up asks again.
+    if (before && views.get(id)?.messages[0]?.id !== before) return;
     // What arrived while the file was being read is kept, not overwritten.
     const live = views.get(id)?.messages ?? [];
     const known = new Set(page.messages.map((m) => m.id));

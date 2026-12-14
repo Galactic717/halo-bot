@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { app, BaseWindow, WebContentsView, session, type Rectangle } from 'electron';
-import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, extname, join, resolve, sep } from 'node:path';
 import type { ComputerPort } from '../host/tools';
 import { describeTrace, drainRecorder, injectRecorder, parseRecordedLine, type TeachEvent } from './teach';
@@ -149,17 +149,28 @@ export class Computer implements ComputerPort {
       },
     });
     view.setBackgroundColor('#111111');
+    /** The address being loaded, before any redirect. */
+    let asked = '';
+    /** A page on the web sending the bot to the user's router or a local service is never a link it meant to follow. */
+    const walksHome = (to: string, from = view.webContents.getURL()) => {
+      const [there, here] = [URL.parse(to), URL.parse(from)];
+      return Boolean(there && here && /^https?:$/.test(there.protocol) && /^https?:$/.test(here.protocol) && isPrivateHost(there.hostname) && !isPrivateHost(here.hostname));
+    };
     view.webContents.setWindowOpenHandler(({ url }) => {
       // A new tab opens in place, and only the web does: a page must not walk the bot into file:.
-      if (webUrl(url) && /^https?:/i.test(url)) void view.webContents.loadURL(url).catch(() => {});
+      if (webUrl(url) && /^https?:/i.test(url) && !walksHome(url)) void view.webContents.loadURL(url).catch(() => {});
       return { action: 'deny' };
     });
     view.webContents.on('will-prevent-unload', (event) => event.preventDefault());
     view.webContents.on('will-navigate', (event) => {
-      // A page on the web sending the bot to the user's router or a local service is never a link it meant to follow.
-      const to = URL.parse(event.url);
-      const from = URL.parse(view.webContents.getURL());
-      if (to && from && /^https?:$/.test(to.protocol) && isPrivateHost(to.hostname) && !isPrivateHost(from.hostname)) event.preventDefault();
+      if (walksHome(event.url)) event.preventDefault();
+    });
+    // A redirect is how an address on the web becomes one at home after somebody has looked at it.
+    view.webContents.on('will-redirect', (event) => {
+      if (walksHome(event.url, asked)) event.preventDefault();
+    });
+    view.webContents.on('did-start-navigation', (event) => {
+      if (event.isMainFrame && !event.isSameDocument) asked = event.url;
     });
     const report = () => {
       this.emit({
@@ -289,11 +300,13 @@ export class Computer implements ComputerPort {
     this.suspended = suspended;
     if (suspended) {
       if (this.visibleAgentId) {
-        this.resumeState = { kind: 'full', agentId: this.visibleAgentId, bounds: this.bounds };
+        const state = { kind: 'full' as const, agentId: this.visibleAgentId, bounds: this.bounds };
         this.hide();
+        this.resumeState = state;
       } else if (this.previewAgentId && this.previewBounds) {
-        this.resumeState = { kind: 'preview', agentId: this.previewAgentId, bounds: this.previewBounds };
+        const state = { kind: 'preview' as const, agentId: this.previewAgentId, bounds: this.previewBounds };
         this.clearPreview();
+        this.resumeState = state;
       }
       return;
     }
@@ -328,6 +341,8 @@ export class Computer implements ComputerPort {
   }
 
   clearPreview() {
+    // Gone from the page while something was drawn over it: it must not come back with nobody to take it away.
+    if (this.resumeState?.kind === 'preview') this.resumeState = null;
     if (!this.previewAgentId) return;
     this.park(this.previewAgentId);
     this.previewAgentId = null;
@@ -563,7 +578,7 @@ export class Computer implements ComputerPort {
     const screen = this.screens.get(session.agentId);
     if (screen) {
       const tail = await drainRecorder(screen.view.webContents);
-      session.events.push(...tail);
+      session.events.push(...tail.filter((event) => !session.events.some((seen) => seen.at === event.at && seen.kind === event.kind)));
     }
     this.emit({ type: 'teaching', agentId: session.agentId, recording: false, seconds: 0, steps: session.events.length });
     if (session.events.length === 0) return { agentId: session.agentId, steps: '', count: 0 };
@@ -704,9 +719,10 @@ export class Computer implements ComputerPort {
 
   /** Gives a file from the bot's box to a page. Nothing outside the box: that would be a way to send any file out. */
   private async upload(agentId: string, contents: Electron.WebContents, target: Target, path: string): Promise<string> {
-    const box = this.boxDirFor(agentId);
-    const file = resolve(box, path);
-    if (!file.startsWith(box + sep) || !existsSync(file) || !statSync(file).isFile()) return `There is no file ${path || '(no path given)'} in your box. Copy it there first.`;
+    const named = resolve(this.boxDirFor(agentId), path);
+    // Where it really is: a link in the box may lead to any file on the computer.
+    const file = existsSync(named) ? realpathSync.native(named) : '';
+    if (!file.startsWith(realpathSync.native(this.boxDirFor(agentId)) + sep) || !statSync(file).isFile()) return `There is no file ${path || '(no path given)'} in your box. Copy it there first.`;
     await inPage(contents, markForUpload, target, true);
     try {
       const { root } = (await this.send(contents, 'DOM.getDocument', { depth: 0 })) as { root: { nodeId: number } };

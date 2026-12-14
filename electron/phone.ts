@@ -28,8 +28,17 @@ export class Phone {
     this.emit({ type: 'phone', status });
   }
 
-  /** Brings the bridge in line with the settings: on, off, or on with another token. */
-  async apply() {
+  private turn: Promise<void> = Promise.resolve();
+
+  /**
+   * Brings the bridge in line with the settings: on, off, or on with another token. One change at a time:
+   * two at once each started a bridge, and the one nobody held on to fought the other for good.
+   */
+  apply(): Promise<void> {
+    return (this.turn = this.turn.then(() => this.change()).catch((error: unknown) => this.show({ state: 'error', error: String((error as Error).message ?? error) })));
+  }
+
+  private async change() {
     const { enabled, token } = this.store.getSettings().telegram;
     const wanted = enabled ? token.trim() : '';
     if (wanted === this.token) return;

@@ -19,6 +19,8 @@ export interface TeachEvent {
  * up for this recording. A page could otherwise write itself into the skill the bot learns.
  */
 const recorder = (tag: string) => `(() => {
+  // A second recording of the same page keeps the listeners and changes the word they sign with.
+  window.__haloTag = '${tag}';
   if (window.__haloRec) return 'already';
   window.__haloRec = [];
   const clean = (s) => (s || '').replace(/\\s+/g, ' ').trim();
@@ -41,7 +43,7 @@ const recorder = (tag: string) => `(() => {
     const full = Object.assign({ at: Date.now(), url: location.href }, event);
     window.__haloRec.push(full);
     // Streamed out immediately: a click that navigates would otherwise be lost with its page.
-    try { console.log('${tag}' + JSON.stringify(full)); } catch (e) {}
+    try { console.log(window.__haloTag + JSON.stringify(full)); } catch (e) {}
   };
   document.addEventListener(
     'click',

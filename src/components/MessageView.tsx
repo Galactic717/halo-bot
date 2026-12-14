@@ -2,7 +2,7 @@ import { memo, useContext, useState, type ReactNode } from 'react';
 import type { Agent, Message, ToolCallRecord, Widget } from '../../host/types';
 import { Avatar } from './Avatar';
 import { ClockIcon, CopyIcon, FileIcon, PaperclipIcon, ReplyIcon, SmileIcon, TrashIcon, WarningIcon } from './Icons';
-import { Markdown, OpenFile } from './Markdown';
+import { Markdown, OpenFile, Speaker } from './Markdown';
 import { clock } from './ui';
 
 export interface MessageProps {
@@ -38,12 +38,18 @@ export const MessageView = memo(function MessageView(props: MessageProps) {
           {message.text.trim() && (
             <div className="bubble-row">
               <div className="bubble" data-role={message.role}>
-                {message.role === 'agent' ? <Markdown text={message.text} /> : message.text}
+                {message.role === 'agent' ? (
+                  <Speaker.Provider value={message.fromAgentId}>
+                    <Markdown text={message.text} />
+                  </Speaker.Provider>
+                ) : (
+                  message.text
+                )}
               </div>
               <Actions message={message} onQuote={props.onQuote} />
             </div>
           )}
-          {files.length > 0 && <Files paths={files} />}
+          {files.length > 0 && <Files paths={files} {...(message.fromAgentId ? { agentId: message.fromAgentId } : {})} />}
           {message.widget && <Question widget={message.widget} conversationId={message.agentId} messageId={message.id} onAnswer={onAnswer} />}
           {message.images && message.images.length > 0 && (
             <div className="message-images" data-count={message.images.length}>
@@ -89,12 +95,12 @@ function filesMade(message: Message): string[] {
   return [...new Set(paths)];
 }
 
-function Files({ paths }: { paths: string[] }) {
+function Files({ paths, agentId }: { paths: string[]; agentId?: string }) {
   const openFile = useContext(OpenFile);
   return (
     <div className="made">
       {paths.slice(-6).map((path) => (
-        <button className="made__file" key={path} onClick={() => openFile(path)} title={path}>
+        <button className="made__file" key={path} onClick={() => openFile(path, agentId)} title={path}>
           <FileIcon size={14} />
           <span>{path.split('/').pop()}</span>
         </button>

@@ -211,7 +211,7 @@ export function App() {
     else setComputer((cur) => ({ ...cur, agentId: activeId, visible: true }));
   }, [activeId, computerOpen]);
 
-  const openFile = useCallback((path: string) => activeId && setFile({ agentId: activeId, path }), [activeId]);
+  const openFile = useCallback((path: string, agentId = activeId ?? undefined) => agentId && setFile({ agentId, path }), [activeId]);
   const arrived = useCallback(() => setGoTo(undefined), []);
   const save = useCallback(async (patch: Partial<Settings>) => setSettings(await window.halo.saveSettings(patch)), []);
   const create = useCallback(

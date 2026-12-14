@@ -123,10 +123,14 @@ function createWindow() {
   win.on('close', (event) => {
     saveWindowState();
     // Bots keep working in the background, exactly like the original — closing hides to tray.
-    if (!quitting && tray && store.getSettings().minimizeToTray) {
-      event.preventDefault();
-      win?.hide();
-    }
+    if (quitting) return;
+    event.preventDefault();
+    if (tray && store.getSettings().minimizeToTray) win?.hide();
+    // Told not to stay in the tray, closing means quitting. It used to leave an icon whose window was gone.
+    else app.quit();
+  });
+  win.on('closed', () => {
+    win = null;
   });
   // At the end of a drag, not on every pixel of it.
   let moved: NodeJS.Timeout | undefined;
@@ -436,6 +440,7 @@ function registerIpc() {
   });
 
   handle('halo:channel.delete', (_e, id: string) => {
+    runner.stop(id);
     store.deleteChannel(id);
     emit({ type: 'channels', channels: store.listChannels() });
   });
@@ -804,6 +809,7 @@ function registerIpc() {
   handle('halo:plugins.install', async (_e, spec: McpServerSpec) => {
     const plugins = store.getSettings().plugins.filter((p) => p.id !== spec.id);
     const next = store.saveSettings({ plugins: [...plugins, { ...spec, enabled: true }] });
+    mcp.stop(spec.id);
     emit({ type: 'settings', settings: next });
     // Only the new one starts: an unrelated broken plugin must not make this install look failed.
     await mcp.startOne(spec.id);
@@ -853,6 +859,8 @@ function registerIpc() {
     const plugins = store.getSettings().plugins.filter((p) => p.id !== id);
     const next = store.saveSettings({ plugins: [...plugins, spec] });
     emit({ type: 'settings', settings: next });
+    // Added again with another command: the one running under this name is the old one.
+    mcp.stop(id);
     await mcp.startOne(id);
     return spec;
   });
