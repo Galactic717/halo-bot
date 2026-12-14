@@ -2,7 +2,7 @@
  * Real jobs, run by the real runtime against a real model.
  *
  *   node scripts/job.mts                          llama.cpp on localhost:8080, every case
- *   node scripts/job.mts --only page-watch        one case (comma-separate several; --tag job for the web jobs)
+ *   node scripts/job.mts --only page-watch        one case (comma-separate several; --tag job for the web jobs, --tag hard for the hard ones)
  *   node scripts/job.mts --url https://openrouter.ai/api/v1 --model google/gemma-4-26b-a4b-it:free --key-env OPENROUTER_API_KEY
  *   options: --profile auto|full|compact  --tools native|content  --repeat N  --timeout SECONDS  --out report.json
  *            --fallback model,model (OpenRouter's own fallback list)
@@ -26,6 +26,7 @@ import { Runner } from '../host/runner.ts';
 import type { ComputerPort } from '../host/tools.ts';
 import type { Settings } from '../host/types.ts';
 import { CASES, fixturePage, type World } from '../evals/tasks.mts';
+import { HARD_CASES } from '../evals/hard.mts';
 
 const { values: opt } = parseArgs({
   options: {
@@ -262,7 +263,7 @@ async function main() {
     fallbackModels: opt.fallback.split(',').map((m) => m.trim()).filter(Boolean),
   };
   const only = new Set(opt.only.split(',').map((s) => s.trim()).filter(Boolean));
-  const cases = CASES.filter((c) => (only.size === 0 || only.has(c.id)) && (!opt.tag || c.tags?.includes(opt.tag)));
+  const cases = [...CASES, ...HARD_CASES].filter((c) => (only.size === 0 || only.has(c.id)) && (!opt.tag || c.tags?.includes(opt.tag)));
   const fixture = await startFixture();
   // The app tells its bots what their box can run; a job run without that is a different, harder job.
   console.log(`In the box: ${(await findBoxPrograms(mkdtempSync(join(tmpdir(), 'halo-job-probe-')))).join(', ') || 'PowerShell only'}`);
