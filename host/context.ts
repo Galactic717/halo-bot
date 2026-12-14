@@ -66,7 +66,8 @@ export async function fitHistory(
       maxChars: Math.max(12_000, Math.min(60_000, budget * 2)),
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
-    if (folded.compacted && estimateTokens(folded.messages) <= Math.max(target, budget * 0.8)) return { messages: folded.messages, did: 'summarised' };
+    // After a refusal the budget is known to be wrong, and only the target means anything.
+    if (folded.compacted && estimateTokens(folded.messages) <= (opts.refused ? target : Math.max(target, budget * 0.8))) return { messages: folded.messages, did: 'summarised' };
   }
   log('warn', 'history.dropped', { tokens: size, budget });
   return { messages: dropOldest(shorter.messages, target), did: 'dropped' };

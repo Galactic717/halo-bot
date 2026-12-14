@@ -456,15 +456,18 @@ function objectSpans(text: string): { start: number; end: number }[] {
   return spans;
 }
 
+/** Gemma's own quotation marks turned into JSON's, with whatever is between them escaped. */
+const plainQuotes = (text: string) => text.replace(/<\|"\|>([\s\S]*?)<\|"\|>/g, (_, inner: string) => JSON.stringify(inner));
+
 /** JSON, or the looser dialect Gemma leaks when its template is not applied: bare keys, <|"|> quotes. */
 function parseLoose(raw: string): unknown {
   try {
     return JSON.parse(raw);
   } catch {
-    const fixed = raw
-      .replace(/<\|"\|>/g, '"')
-      .replace(/([{,]\s*)([A-Za-z_][\w-]*)\s*:/g, '$1"$2":')
-      .replace(/,\s*([}\]])/g, '$1');
+    // Text in quotes is passed over whole: "Done, note: see the report" has no key in it.
+    const fixed = plainQuotes(raw)
+      .replace(/"(?:\\.|[^"\\])*"|([{,]\s*)([A-Za-z_][\w-]*)\s*:/g, (all, before?: string, key?: string) => (key ? `${before}"${key}":` : all))
+      .replace(/"(?:\\.|[^"\\])*"|,\s*([}\]])/g, (all, close?: string) => close ?? all);
     try { return JSON.parse(fixed); } catch { return undefined; }
   }
 }
@@ -503,13 +506,19 @@ export function parseContentToolCalls(
     return true;
   };
 
-  // Gemma's own call syntax, when the server did not turn it into tool_calls.
-  for (const m of text.matchAll(/(?:<\|tool_call>\s*)?call:([A-Za-z_]\w*)\s*(\{[\s\S]*?\})\s*(?:<tool_call\|>|$)/g)) {
+  // Gemma's own call syntax, when the server did not turn it into tool_calls. The braces are matched, not
+  // searched for: two calls in a row used to be read as one, with nothing in it.
+  const said = plainQuotes(text);
+  for (const m of said.matchAll(/(?:<\|tool_call>\s*)?call:([A-Za-z_]\w*)\s*(?=\{)/g)) {
     const name = byLower.get(m[1]!.toLowerCase());
-    if (!name) continue;
-    calls.push({ id: `call_${globalThis.crypto.randomUUID().slice(0, 8)}`, name, args: toArgs(parseLoose(m[2]!)) });
-    cut.push({ start: m.index!, end: m.index! + m[0].length });
+    const from = m.index + m[0].length;
+    const body = name ? objectSpans(said.slice(from))[0] : undefined;
+    if (!name || !body || body.start !== 0) continue;
+    calls.push({ id: `call_${globalThis.crypto.randomUUID().slice(0, 8)}`, name, args: toArgs(parseLoose(said.slice(from, from + body.end))) });
+    const end = from + body.end;
+    cut.push({ start: m.index, end: end + (/^\s*<tool_call\|>/.exec(said.slice(end))?.[0].length ?? 0) });
   }
+  if (calls.length > 0) text = said;
   if (calls.length === 0) {
     for (const span of objectSpans(text)) {
       if (take(parseLoose(text.slice(span.start, span.end)))) cut.push(span);

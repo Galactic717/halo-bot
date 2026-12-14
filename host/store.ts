@@ -171,7 +171,10 @@ export class Store {
       // Still unopened and nobody typed a new one: the sealed original goes back, not an empty string.
       if (!value) return this.unopened.get(where) ?? value;
       try {
-        return `${SEALED}${this.secrets!.encrypt(value)}`;
+        const sealed = `${SEALED}${this.secrets!.encrypt(value)}`;
+        // Replaced: clearing the new one later must not bring the old one back.
+        this.unopened.delete(where);
+        return sealed;
       } catch {
         return value;
       }
@@ -377,13 +380,25 @@ export class Store {
     if (open) return open.findLast(worthShowing);
     const path = this.transcriptPath(conversationId);
     for (const size of [32_768, 1_048_576]) {
-      const last = readLastLines<Message | MessagePatch>(path, size).findLast((line): line is Message => !('patch' in line) && worthShowing(line));
+      // A reply that was streamed is an empty message and then a correction with the words in it.
+      const seen = new Map<string, Message>();
+      for (const line of readLastLines<Message | MessagePatch>(path, size)) {
+        if (!('patch' in line)) seen.set(line.id, line);
+        else if (seen.has(line.patch)) seen.set(line.patch, { ...seen.get(line.patch)!, ...line.set });
+      }
+      const last = [...seen.values()].findLast(worthShowing);
       if (last) return last;
     }
     return undefined;
   }
 
+  /** A bot still finishing in a room that was deleted must not bring its folder back. */
+  private exists(conversationId: string) {
+    return this.agents.has(conversationId) || this.channels.has(conversationId);
+  }
+
   appendMessage(msg: Message): Message {
+    if (!this.exists(msg.agentId)) return msg;
     const list = this.transcript(msg.agentId);
     list.push(msg);
     mkdirSync(this.agentDir(msg.agentId), { recursive: true });
@@ -401,6 +416,7 @@ export class Store {
    * thing this app did and the moment a crash could cost all of it.
    */
   updateMessage(agentId: string, messageId: string, patch: Partial<Message>) {
+    if (!this.exists(agentId)) return;
     const list = this.transcript(agentId);
     const i = list.findLastIndex((m) => m.id === messageId);
     if (i < 0) return;
@@ -518,6 +534,7 @@ export class Store {
 
   /** Replaces a conversation's model history, used after compaction. */
   replaceLlmHistory(agentId: string, messages: Record<string, unknown>[], suffix?: string) {
+    if (!this.exists(agentId)) return;
     const key = suffix ? `${agentId}#${suffix}` : agentId;
     this.llm.set(key, [...messages]);
     mkdirSync(this.agentDir(agentId), { recursive: true });
@@ -525,6 +542,7 @@ export class Store {
   }
 
   appendLlm(agentId: string, msg: Record<string, unknown>, suffix?: string) {
+    if (!this.exists(agentId)) return;
     this.llmHistory(agentId, suffix).push(msg);
     mkdirSync(this.agentDir(agentId), { recursive: true });
     appendFileSync(this.llmPath(agentId, suffix), `${JSON.stringify(msg)}\n`, 'utf8');

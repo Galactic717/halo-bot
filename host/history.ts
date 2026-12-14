@@ -182,7 +182,15 @@ export function dropOldest(messages: ChatMessage[], budget: number): ChatMessage
     cut++;
     while (cut < messages.length - 2 && messages[cut]!.role === 'tool') cut++;
   }
-  if (cut === 0) return messages;
+  // Results without the call they answer are thrown away on the next step, so the call stays with them.
+  while (cut > 0 && messages[cut]!.role === 'tool') cut--;
   const request = messages.slice(0, cut).findLast(isRequest);
-  return [{ role: 'user', content: `${SUMMARY_MARKER}\n(The beginning was dropped to make room.)${request ? `\n${request.content.slice(0, 4000)}` : ''}` }, ...messages.slice(cut)];
+  const kept = messages.slice(cut);
+  // One step alone can be too much: then every part of it is cut to its share.
+  if (estimateTokens(kept) > budget) {
+    const share = Math.max(400, Math.floor((budget * 3) / kept.length));
+    kept.forEach((m, i) => (kept[i] = { ...m, content: bothEnds(m.content, share) }));
+  }
+  if (cut === 0) return kept;
+  return [{ role: 'user', content: `${SUMMARY_MARKER}\n(The beginning was dropped to make room.)${request ? `\n${request.content.slice(0, 4000)}` : ''}` }, ...kept];
 }

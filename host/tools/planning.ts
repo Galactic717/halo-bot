@@ -4,7 +4,7 @@ import type { Message, Routine, RoutineTrigger, Todo } from '../types.ts';
 import type { MemoryFact, MemoryTier } from '../memory.ts';
 // Type-only on the way back (scheduler imports Runner as a type), so this is not a runtime cycle.
 import { enabledSlot } from '../scheduler.ts';
-import { clampTrigger, MIN_INTERVAL_MINUTES } from '../triggers.ts';
+import { clampTrigger, MIN_INTERVAL_MINUTES, nextRun } from '../triggers.ts';
 import { str, type Tool } from './core.ts';
 
 export const PLANNING_TOOLS: Tool[] = [
@@ -86,6 +86,7 @@ export const PLANNING_TOOLS: Tool[] = [
         triggers: [trigger],
         enabled: true,
         createdAt: Date.now(),
+        nextRunAt: nextRun({ triggers: [trigger] }, Date.now(), ctx.store.getSettings().timezone),
       };
       ctx.store.saveRoutine(routine);
       ctx.emit({ type: 'routines', routines: ctx.store.listRoutines() });

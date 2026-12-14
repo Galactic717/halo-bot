@@ -104,13 +104,19 @@ const INLINE_STYLES: [RegExp, boolean, boolean][] = [
   [/(?<!\*)\*(?!\s|\*)([^*\n]+?)(?<!\s)\*(?!\*)|(?<![A-Za-z0-9_])_(?!\s|_)([^_\n]+?)(?<!\s)_(?![A-Za-z0-9_])/g, false, true],
 ];
 
-/** Stashes each matched span as a placeholder before outer formatting runs, so tags can never cross. */
-function renderInline(src: string, state: { b?: boolean; i?: boolean; a?: boolean } = {}): string {
-  const slots: string[] = [];
-  const stash = (html: string) => `\0${slots.push(html) - 1}\0`;
-  const restore = (s: string) => s.replace(/\0(\d+)\0/g, (_, idx: string) => slots[Number(idx)] ?? '');
+/**
+ * Stashes each finished span as a placeholder before outer formatting runs, so tags can never cross.
+ * One set of placeholders for the whole line: put back any earlier, a finished tag was escaped again
+ * by the span around it.
+ */
+function renderInline(src: string, state: { b?: boolean; i?: boolean; a?: boolean } = {}, slots?: string[]): string {
+  const outermost = !slots;
+  const kept = slots ?? [];
+  const stash = (html: string) => `\0${kept.push(html) - 1}\0`;
+  const restore = (s: string): string => s.replace(/\0(\d+)\0/g, (_, idx: string) => restore(kept[Number(idx)] ?? ''));
 
-  let s = src.replace(/\0/g, '').replace(CODE_OR_ESCAPE_RE, (_, esc: string | undefined, _ticks: string | undefined, code: string | undefined) => {
+  let s = outermost ? src.replace(/\0/g, '') : src;
+  s = s.replace(CODE_OR_ESCAPE_RE, (_, esc: string | undefined, _ticks: string | undefined, code: string | undefined) => {
     if (esc !== undefined) return stash(escapeHtml(esc));
     const trimmed = code!.length >= 2 && code!.startsWith(' ') && code!.endsWith(' ') && code!.trim() ? code!.slice(1, -1) : code!;
     return stash(`<code>${escapeHtml(trimmed)}</code>`);
@@ -118,21 +124,21 @@ function renderInline(src: string, state: { b?: boolean; i?: boolean; a?: boolea
 
   if (!state.a) {
     s = s.replace(LINK_RE, (_, label: string, rawUrl: string) => {
-      const inner = renderInline(restore(label), { ...state, a: true });
+      const inner = renderInline(label, { ...state, a: true }, kept);
       const url = restore(rawUrl).replace(/^<(.+)>$/, '$1').trim();
       return stash(isHttpUrl(url) ? `<a href="${escapeHtml(url).replace(/"/g, '&quot;')}">${inner || escapeHtml(url)}</a>` : inner);
     });
   }
 
-  s = escapeHtml(s);
   for (const [re, addB, addI] of INLINE_STYLES) {
     s = s.replace(re, (_, a: string | undefined, b: string | undefined) => {
-      const inner = renderInline(restore(a ?? b ?? ''), { ...state, b: state.b || addB, i: state.i || addI });
+      const inner = renderInline(a ?? b ?? '', { ...state, b: state.b || addB, i: state.i || addI }, kept);
       const withI = addI && !state.i ? `<i>${inner}</i>` : inner;
       return stash(addB && !state.b ? `<b>${withI}</b>` : withI);
     });
   }
-  return restore(s);
+  s = escapeHtml(s);
+  return outermost ? restore(s) : s;
 }
 
 const splitTableRow = (line: string) =>

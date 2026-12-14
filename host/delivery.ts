@@ -1,12 +1,17 @@
 // Reading a model's last words: an answer to pass on, a promise to act on, or an echo to leave out.
 
 const words = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [];
+const numbers = (text: string) => text.match(/\d+/g) ?? [];
 
 /** How much of `text` the user has already been told, 0 to 1. */
 export function alreadySaid(text: string, sent: Iterable<string>): number {
+  const said = [...sent];
   const own = words(text);
-  if (own.length === 0) return 1;
-  const told = new Set([...sent].flatMap(words));
+  // "42" and "No" have no long words in them, and are the whole answer.
+  if (own.length === 0) return said.some((s) => s.includes(text.trim())) ? 1 : 0;
+  const before = new Set(said.flatMap(numbers));
+  if (numbers(text).some((n) => !before.has(n))) return 0;
+  const told = new Set(said.flatMap(words));
   return own.filter((w) => told.has(w)).length / own.length;
 }
 

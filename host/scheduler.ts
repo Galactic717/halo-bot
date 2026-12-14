@@ -130,7 +130,8 @@ export class Scheduler {
       // Nothing can run right now: leave it due and say so once, rather than spending the daily
       // allowance and the failure streak on an outage it did not cause.
       const settings = this.store.getSettings();
-      const blocked = preflight({ provider: { ...settings.provider, model: agent.model || settings.provider.model } }, this.providerHealthy);
+      // A bot that runs on somebody else's agent does not need the model here.
+      const blocked = agent.endpoint ? null : preflight({ provider: { ...settings.provider, model: agent.model || settings.provider.model } }, this.providerHealthy);
       if (blocked) {
         if (!this.warnedBlocked.has(routine.id)) {
           this.warnedBlocked.add(routine.id);
