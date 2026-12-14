@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, Notification, Tray, Menu, nativeImage, type Rectangle } from 'electron';
+import { app, BrowserWindow, dialog, shell, safeStorage, Notification, Tray, Menu, nativeImage, type Rectangle } from 'electron';
 import { join, basename, extname } from 'node:path';
 import { totalmem } from 'node:os';
 import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, copyFileSync } from 'node:fs';
@@ -17,8 +17,10 @@ import { parseTrigger } from '../host/tools';
 import { verifyConfinement, type Confinement } from '../host/box';
 import type { Agent, ApprovalDecision, Channel, HaloEvent, Routine, Settings } from '../host/types';
 import { initLog, log, logDir, recentLog } from '../host/log';
+import { appPage, guardedHandle, guardWindow, openFile, openOutside, refusePermissions } from './window-guard';
 
 const DEV = process.env.HALO_DEV === '1';
+const PAGE = appPage(DEV);
 const BG = '#070707';
 const TITLEBAR_HEIGHT = 51;
 
@@ -97,7 +99,7 @@ function createWindow() {
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'),
       contextIsolation: true,
-      sandbox: false,
+      sandbox: true,
       spellcheck: true,
     },
   });
@@ -114,17 +116,9 @@ function createWindow() {
   });
   win.on('resize', saveWindowState);
   win.on('move', saveWindowState);
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url);
-    return { action: 'deny' };
-  });
-
-  if (DEV) {
-    void win.loadURL('http://localhost:5173');
-    win.webContents.openDevTools({ mode: 'detach' });
-  } else {
-    void win.loadFile(join(__dirname, '../renderer/index.html'));
-  }
+  guardWindow(win.webContents, PAGE);
+  void win.loadURL(PAGE);
+  if (DEV) win.webContents.openDevTools({ mode: 'detach' });
 }
 
 /** Tray menu lists the bots, so the app is usable while the window is closed. */
@@ -313,11 +307,12 @@ function snapshot() {
 }
 
 function registerIpc() {
-  ipcMain.handle('halo:snapshot', () => snapshot());
-  ipcMain.handle('halo:transcript', (_e, agentId: string) => store.transcript(agentId));
+  const handle = guardedHandle(PAGE);
+  handle('halo:snapshot', () => snapshot());
+  handle('halo:transcript', (_e, agentId: string) => store.transcript(agentId));
 
   /** One line per conversation so the sidebar is right before anything is opened. */
-  ipcMain.handle('halo:previews', () => {
+  handle('halo:previews', () => {
     const previews: Record<string, { text: string; at: number; fromAgentId?: string }> = {};
     for (const conversation of [...store.listAgents(), ...store.listChannels()]) {
       const last = [...store.transcript(conversation.id)].reverse().find((m) => m.text.trim().length > 0);
@@ -331,9 +326,9 @@ function registerIpc() {
     }
     return previews;
   });
-  ipcMain.handle('halo:busy', (_e, agentId: string) => runner.isBusy(agentId));
+  handle('halo:busy', (_e, agentId: string) => runner.isBusy(agentId));
 
-  ipcMain.handle('halo:agent.create', (_e, input: Partial<Agent> & { name: string }) => {
+  handle('halo:agent.create', (_e, input: Partial<Agent> & { name: string }) => {
     const agent = store.createAgent(input);
     emit({ type: 'agents', agents: store.listAgents() });
     // greet, so a fresh bot behaves like a colleague instead of an empty box
@@ -362,18 +357,18 @@ function registerIpc() {
     return agent;
   });
 
-  ipcMain.handle('halo:agent.update', (_e, id: string, patch: Partial<Agent>) => {
+  handle('halo:agent.update', (_e, id: string, patch: Partial<Agent>) => {
     const next = runner.updateAgent(id, patch);
     return next ?? null;
   });
 
-  ipcMain.handle('halo:agent.duplicate', (_e, id: string) => {
+  handle('halo:agent.duplicate', (_e, id: string) => {
     const copy = store.duplicateAgent(id);
     emit({ type: 'agents', agents: store.listAgents() });
     return copy ?? null;
   });
 
-  ipcMain.handle('halo:agent.delete', async (_e, id: string) => {
+  handle('halo:agent.delete', async (_e, id: string) => {
     runner.stop(id);
     // Its browser session goes with it: a deleted bot's logins sitting on disk is the one thing the
     // per-bot partition exists to prevent, one step later.
@@ -384,32 +379,32 @@ function registerIpc() {
     emit({ type: 'routines', routines: store.listRoutines() });
   });
 
-  ipcMain.handle('halo:send', (_e, targetId: string, text: string, attachments: { path: string; name: string; size: number }[]) =>
+  handle('halo:send', (_e, targetId: string, text: string, attachments: { path: string; name: string; size: number }[]) =>
     store.getChannel(targetId)
       ? runner.submitChannelMessage(targetId, text)
       : runner.submitUserMessage(targetId, text, attachments ?? []),
   );
 
-  ipcMain.handle('halo:channel.create', (_e, name: string, memberIds: string[]) => {
+  handle('halo:channel.create', (_e, name: string, memberIds: string[]) => {
     const channel = store.createChannel(name, memberIds);
     emit({ type: 'channels', channels: store.listChannels() });
     return channel;
   });
 
-  ipcMain.handle('halo:channel.update', (_e, id: string, patch: Partial<Channel>) => {
+  handle('halo:channel.update', (_e, id: string, patch: Partial<Channel>) => {
     const next = store.updateChannel(id, patch);
     emit({ type: 'channels', channels: store.listChannels() });
     return next ?? null;
   });
 
-  ipcMain.handle('halo:channel.delete', (_e, id: string) => {
+  handle('halo:channel.delete', (_e, id: string) => {
     store.deleteChannel(id);
     emit({ type: 'channels', channels: store.listChannels() });
   });
-  ipcMain.handle('halo:stop', (_e, agentId: string) => runner.stop(agentId));
-  ipcMain.handle('halo:approval', (_e, id: string, decision: ApprovalDecision) => runner.resolveApproval(id, decision));
+  handle('halo:stop', (_e, agentId: string) => runner.stop(agentId));
+  handle('halo:approval', (_e, id: string, decision: ApprovalDecision) => runner.resolveApproval(id, decision));
 
-  ipcMain.handle('halo:settings.save', (_e, patch: Partial<Settings>) => {
+  handle('halo:settings.save', (_e, patch: Partial<Settings>) => {
     const next = store.saveSettings(patch);
     if (patch.startAtLogin !== undefined) {
       app.setLoginItemSettings({ openAtLogin: patch.startAtLogin, args: ['--hidden'] });
@@ -419,11 +414,11 @@ function registerIpc() {
   });
 
   /** The renderer owns unread counts; the tray badge mirrors them. */
-  ipcMain.handle('halo:unread', (_e, counts: Record<string, number>) => {
+  handle('halo:unread', (_e, counts: Record<string, number>) => {
     unreadByAgent = new Map(Object.entries(counts));
     refreshTray();
   });
-  ipcMain.handle('halo:probeProvider', async (_e, baseUrl: string, apiKey: string) => {
+  handle('halo:probeProvider', async (_e, baseUrl: string, apiKey: string) => {
     try {
       const detailed = await listModelsDetailed({ ...store.getSettings().provider, baseUrl, apiKey });
       const ranked = rankModels(detailed, totalmem());
@@ -433,9 +428,9 @@ function registerIpc() {
     }
   });
 
-  ipcMain.handle('halo:serverInfo', (_e, baseUrl: string) => serverInfo({ ...store.getSettings().provider, baseUrl }));
+  handle('halo:serverInfo', (_e, baseUrl: string) => serverInfo({ ...store.getSettings().provider, baseUrl }));
 
-  ipcMain.handle('halo:settings.models', async () => {
+  handle('halo:settings.models', async () => {
     try {
       return await listModels(store.getSettings().provider);
     } catch (error) {
@@ -443,7 +438,7 @@ function registerIpc() {
     }
   });
 
-  ipcMain.handle('halo:routine.save', (_e, input: Partial<Routine> & { agentId: string; name: string; prompt: string }) => {
+  handle('halo:routine.save', (_e, input: Partial<Routine> & { agentId: string; name: string; prompt: string }) => {
     const fromArgs = parseTrigger({
       every_minutes: (input as Record<string, unknown>).every_minutes,
       daily_at: (input as Record<string, unknown>).daily_at,
@@ -476,11 +471,11 @@ function registerIpc() {
     emit({ type: 'routines', routines: store.listRoutines() });
     return routine;
   });
-  ipcMain.handle('halo:routine.delete', (_e, id: string) => {
+  handle('halo:routine.delete', (_e, id: string) => {
     store.deleteRoutine(id);
     emit({ type: 'routines', routines: store.listRoutines() });
   });
-  ipcMain.handle('halo:routine.run', (_e, id: string) => {
+  handle('halo:routine.run', (_e, id: string) => {
     const routine = store.getRoutine(id);
     if (!routine) return;
     const at = Date.now();
@@ -491,27 +486,27 @@ function registerIpc() {
     emit({ type: 'routines', routines: store.listRoutines() });
   });
 
-  ipcMain.handle('halo:webhook.url', (_e, token: string) => webhooks?.url(token) ?? '');
+  handle('halo:webhook.url', (_e, token: string) => webhooks?.url(token) ?? '');
 
-  ipcMain.handle('halo:computer.show', (_e, agentId: string, bounds: Rectangle) => {
+  handle('halo:computer.show', (_e, agentId: string, bounds: Rectangle) => {
     computer.setBounds(bounds);
     computer.show(agentId);
   });
-  ipcMain.handle('halo:computer.hide', () => computer.hide());
-  ipcMain.handle('halo:computer.bounds', (_e, bounds: Rectangle) => computer.setBounds(bounds));
-  ipcMain.handle('halo:computer.navigate', (_e, agentId: string, url: string) => computer.navigate(agentId, url));
-  ipcMain.handle('halo:computer.thumbnail', (_e, agentId: string) => computer.thumbnail(agentId));
-  ipcMain.handle('halo:computer.preview', (_e, agentId: string, bounds: Rectangle) => computer.preview(agentId, bounds));
-  ipcMain.handle('halo:computer.preview.clear', () => computer.clearPreview());
-  ipcMain.handle('halo:computer.suspend', (_e, suspended: boolean) => computer.setSuspended(suspended));
+  handle('halo:computer.hide', () => computer.hide());
+  handle('halo:computer.bounds', (_e, bounds: Rectangle) => computer.setBounds(bounds));
+  handle('halo:computer.navigate', (_e, agentId: string, url: string) => computer.navigate(agentId, url));
+  handle('halo:computer.thumbnail', (_e, agentId: string) => computer.thumbnail(agentId));
+  handle('halo:computer.preview', (_e, agentId: string, bounds: Rectangle) => computer.preview(agentId, bounds));
+  handle('halo:computer.preview.clear', () => computer.clearPreview());
+  handle('halo:computer.suspend', (_e, suspended: boolean) => computer.setSuspended(suspended));
 
-  ipcMain.handle('halo:teach.start', async (_e, agentId: string) => {
+  handle('halo:teach.start', async (_e, agentId: string) => {
     await computer.startTeaching(agentId);
   });
 
-  ipcMain.handle('halo:teach.status', () => computer.teachingStatus());
+  handle('halo:teach.status', () => computer.teachingStatus());
 
-  ipcMain.handle('halo:teach.stop', async () => {
+  handle('halo:teach.stop', async () => {
     const result = await computer.stopTeaching();
     if (!result) return null;
     if (result.count === 0) {
@@ -545,17 +540,17 @@ function registerIpc() {
     return result;
   });
 
-  ipcMain.handle('halo:attach', async () => {
+  handle('halo:attach', async () => {
     if (!win) return [];
     const result = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'] });
     return result.filePaths;
   });
 
-  ipcMain.handle('halo:message.delete', (_e, conversationId: string, messageId: string) => {
+  handle('halo:message.delete', (_e, conversationId: string, messageId: string) => {
     store.deleteMessage(conversationId, messageId);
   });
 
-  ipcMain.handle('halo:message.react', (_e, conversationId: string, messageId: string, emoji: string) => {
+  handle('halo:message.react', (_e, conversationId: string, messageId: string, emoji: string) => {
     const message = store.transcript(conversationId).find((m) => m.id === messageId);
     if (!message) return;
     const reactions = [...(message.reactions ?? [])];
@@ -567,13 +562,13 @@ function registerIpc() {
   });
 
   /** Records which button the user pressed on an AskUser card, so reopening the chat still shows it. */
-  ipcMain.handle('halo:message.answer', (_e, conversationId: string, messageId: string, value: string) => {
+  handle('halo:message.answer', (_e, conversationId: string, messageId: string, value: string) => {
     const message = store.transcript(conversationId).find((m) => m.id === messageId);
     if (!message?.widget) return;
     store.updateMessage(conversationId, messageId, { widget: { ...message.widget, answered: value } });
   });
 
-  ipcMain.handle('halo:agent.export', async (_e, id: string) => {
+  handle('halo:agent.export', async (_e, id: string) => {
     const agent = store.getAgent(id);
     if (!agent || !win) return null;
     const result = await dialog.showSaveDialog(win, {
@@ -606,7 +601,7 @@ function registerIpc() {
     return result.filePath;
   });
 
-  ipcMain.handle('halo:agent.import', async () => {
+  handle('halo:agent.import', async () => {
     if (!win) return null;
     const result = await dialog.showOpenDialog(win, {
       properties: ['openFile'],
@@ -655,13 +650,13 @@ function registerIpc() {
     return agent;
   });
 
-  ipcMain.handle('halo:skills', (_e, agentId: string) => runner.skills(agentId).list());
-  ipcMain.handle('halo:skill.delete', (_e, agentId: string, name: string) => runner.skills(agentId).delete(name));
+  handle('halo:skills', (_e, agentId: string) => runner.skills(agentId).list());
+  handle('halo:skill.delete', (_e, agentId: string, name: string) => runner.skills(agentId).delete(name));
 
-  ipcMain.handle('halo:tasks', (_e, agentId: string) => runner.listTasks(agentId));
-  ipcMain.handle('halo:task.stop', (_e, id: string) => runner.stopSubagent(id));
+  handle('halo:tasks', (_e, agentId: string) => runner.listTasks(agentId));
+  handle('halo:task.stop', (_e, id: string) => runner.stopSubagent(id));
 
-  ipcMain.handle('halo:usage', (_e, days: number) => {
+  handle('halo:usage', (_e, days: number) => {
     const since = Date.now() - Math.max(1, days) * 86_400_000;
     const rows = store.usage(since);
     const byAgent = new Map<string, { name: string; prompt: number; completion: number; turns: number; seconds: number; cost: number }>();
@@ -690,7 +685,7 @@ function registerIpc() {
     };
   });
 
-  ipcMain.handle('halo:search', (_e, query: string) => {
+  handle('halo:search', (_e, query: string) => {
     const hits = store.search(query);
     return hits.map((hit) => ({
       conversationId: hit.conversationId,
@@ -702,9 +697,9 @@ function registerIpc() {
     }));
   });
 
-  ipcMain.handle('halo:provider.check', () => checkProvider(true));
+  handle('halo:provider.check', () => checkProvider(true));
 
-  ipcMain.handle('halo:theme', (_e, theme: 'dark' | 'light') => {
+  handle('halo:theme', (_e, theme: 'dark' | 'light') => {
     if (!win || win.isDestroyed()) return;
     const background = theme === 'light' ? '#fcfcfc' : '#070707';
     win.setBackgroundColor(background);
@@ -713,7 +708,7 @@ function registerIpc() {
     }
   });
 
-  ipcMain.handle('halo:agent.avatar', async (_e, agentId: string) => {
+  handle('halo:agent.avatar', async (_e, agentId: string) => {
     if (!win) return null;
     const result = await dialog.showOpenDialog(win, {
       properties: ['openFile'],
@@ -730,34 +725,31 @@ function registerIpc() {
     return next ?? null;
   });
 
-  ipcMain.handle('halo:pickFolder', async () => {
+  handle('halo:pickFolder', async () => {
     if (!win) return null;
     const result = await dialog.showOpenDialog(win, { properties: ['openDirectory'] });
     return result.canceled ? null : result.filePaths[0] ?? null;
   });
 
   /** A file goes to the shell, a url goes to the browser — openPath cannot do the second. */
-  ipcMain.handle('halo:openPath', async (_e, target: string) => {
-    if (/^https?:\/\//i.test(target)) {
-      await shell.openExternal(target);
-      return '';
-    }
-    return shell.openPath(target);
+  handle('halo:openPath', async (_e, target: string) => {
+    if (/^[a-z][a-z+.-]+:/i.test(target)) return openOutside(target) ? '' : 'Halo only opens web and mail links.';
+    return openFile(target);
   });
-  ipcMain.handle('halo:openDataDir', () => shell.openPath(app.getPath('userData')));
-  ipcMain.handle('halo:quit', () => {
+  handle('halo:openDataDir', () => shell.openPath(app.getPath('userData')));
+  handle('halo:quit', () => {
     quitting = true;
     app.quit();
   });
 
-  ipcMain.handle('halo:plugins.catalog', () => MCP_CATALOG);
-  ipcMain.handle('halo:plugins.installed', () => store.getSettings().plugins);
-  ipcMain.handle('halo:plugins.status', async () => {
+  handle('halo:plugins.catalog', () => MCP_CATALOG);
+  handle('halo:plugins.installed', () => store.getSettings().plugins);
+  handle('halo:plugins.status', async () => {
     await mcp.startAll();
     return mcp.statuses();
   });
 
-  ipcMain.handle('halo:plugins.install', async (_e, spec: McpServerSpec) => {
+  handle('halo:plugins.install', async (_e, spec: McpServerSpec) => {
     const plugins = store.getSettings().plugins.filter((p) => p.id !== spec.id);
     const next = store.saveSettings({ plugins: [...plugins, { ...spec, enabled: true }] });
     emit({ type: 'settings', settings: next });
@@ -766,17 +758,17 @@ function registerIpc() {
     return mcp.statuses();
   });
 
-  ipcMain.handle('halo:plugins.remove', async (_e, id: string) => {
+  handle('halo:plugins.remove', async (_e, id: string) => {
     mcp.stop(id);
     const next = store.saveSettings({ plugins: store.getSettings().plugins.filter((p) => p.id !== id) });
     emit({ type: 'settings', settings: next });
     return mcp.statuses();
   });
 
-  ipcMain.handle('halo:plugins.tools', (_e, id: string) => mcp.tools(id));
+  handle('halo:plugins.tools', (_e, id: string) => mcp.tools(id));
 
   /** Any MCP server the user runs themselves, added by its command line. */
-  ipcMain.handle('halo:plugins.addCustom', async (_e, input: { name: string; command: string; args: string; description?: string }) => {
+  handle('halo:plugins.addCustom', async (_e, input: { name: string; command: string; args: string; description?: string }) => {
     const name = input.name.trim();
     const command = input.command.trim();
     if (!name || !command) return null;
@@ -805,7 +797,7 @@ function registerIpc() {
    * and retyping that snippet into four boxes is where installing a plugin stops being worth it. A
    * `url` server is bridged by mcp-remote, which is the same thing the catalogue's hosted entries do.
    */
-  ipcMain.handle('halo:plugins.addFromJson', async (_e, text: string) => {
+  handle('halo:plugins.addFromJson', async (_e, text: string) => {
     const parsed = parseMcpConfig(text);
     if (parsed.servers.length === 0) return { added: [], error: parsed.error ?? 'Nothing to add.' };
 
@@ -842,7 +834,7 @@ function registerIpc() {
     return { added: specs.map((s) => s.name) };
   });
 
-  ipcMain.handle('halo:plugins.toggle', async (_e, id: string, enabled: boolean) => {
+  handle('halo:plugins.toggle', async (_e, id: string, enabled: boolean) => {
     const next = store.saveSettings({
       plugins: store.getSettings().plugins.map((p) => (p.id === id ? { ...p, enabled } : p)),
     });
@@ -851,14 +843,14 @@ function registerIpc() {
     else mcp.stop(id);
     return mcp.statuses();
   });
-  ipcMain.handle('halo:audit', (_e, options: { limit?: number; agentId?: string; outcome?: 'allowed' | 'refused' | 'failed'; query?: string }) =>
+  handle('halo:audit', (_e, options: { limit?: number; agentId?: string; outcome?: 'allowed' | 'refused' | 'failed'; query?: string }) =>
     runner.audit.read(options ?? {}),
   );
-  ipcMain.handle('halo:audit.summary', (_e, days: number) => runner.audit.summary(days ?? 7));
-  ipcMain.handle('halo:audit.verify', () => runner.audit.verify());
-  ipcMain.handle('halo:openLogs', () => shell.openPath(logDir() ?? app.getPath('userData')));
+  handle('halo:audit.summary', (_e, days: number) => runner.audit.summary(days ?? 7));
+  handle('halo:audit.verify', () => runner.audit.verify());
+  handle('halo:openLogs', () => shell.openPath(logDir() ?? app.getPath('userData')));
   /** What a bug report needs, with nothing secret in it: no key, no transcript, scrubbed log lines. */
-  ipcMain.handle('halo:diagnostics', () => {
+  handle('halo:diagnostics', () => {
     const provider = store.getSettings().provider;
     return [
       `Halo Bot ${app.getVersion()} (Electron ${process.versions.electron}, ${process.platform} ${process.arch}, ${process.getSystemVersion()})`,
@@ -874,18 +866,18 @@ function registerIpc() {
     ].join('\n');
   });
 
-  ipcMain.handle('halo:control', (_e, agentId: string) => computer.controlOf(agentId));
-  ipcMain.handle('halo:control.take', (_e, agentId: string) => {
+  handle('halo:control', (_e, agentId: string) => computer.controlOf(agentId));
+  handle('halo:control.take', (_e, agentId: string) => {
     computer.takeControl(agentId);
     // Whatever the bot was mid-way through is no longer its page to act on, so stop the turn rather
     // than let it come back to a browser somebody else is driving.
     runner.stop(agentId);
   });
-  ipcMain.handle('halo:control.release', (_e, agentId: string) => computer.releaseControl(agentId));
+  handle('halo:control.release', (_e, agentId: string) => computer.releaseControl(agentId));
 
-  ipcMain.handle('halo:boxDir', (_e, agentId: string) => store.boxDir(agentId));
-  ipcMain.handle('halo:memory', (_e, agentId: string) => runner.memory(agentId).exportText());
-  ipcMain.handle('halo:memory.save', (_e, agentId: string, text: string) => runner.memory(agentId).importText(text));
+  handle('halo:boxDir', (_e, agentId: string) => store.boxDir(agentId));
+  handle('halo:memory', (_e, agentId: string) => runner.memory(agentId).exportText());
+  handle('halo:memory.save', (_e, agentId: string, text: string) => runner.memory(agentId).importText(text));
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -910,6 +902,7 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     app.setAppUserModelId('com.halo.bot');
     initLog(app.getPath('userData'));
+    refusePermissions();
     log('info', 'app.start', { version: app.getVersion(), electron: process.versions.electron, platform: `${process.platform} ${process.arch}` });
     store = new Store(app.getPath('userData'), secretCodec());
     createWindow();
