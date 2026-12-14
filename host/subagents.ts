@@ -1,3 +1,5 @@
+import { fenceRulesShort } from './fence.ts';
+
 export type SubagentKind = 'browser' | 'research' | 'shell';
 
 export interface SubagentRun {
@@ -30,12 +32,14 @@ export function subagentSystemPrompt(kind: SubagentKind, parentName: string): st
     'make reasonable calls when something is ambiguous, and finish with a plain-text report of what you',
     'found or did — that report is the only thing that comes back. Keep it short and factual, and say',
     'plainly if you could not finish and why.',
+    '',
+    fenceRulesShort(),
   ].join('\n');
 
   if (kind === 'browser') {
     return `${shared}
 
-You drive a real browser with the Browser tool: navigate, read, snapshot, click, type, press, scroll, back, screenshot.
+You drive a real browser with the Browser tool: navigate, read, snapshot, click, type, press, scroll, back.
 Snapshot the page before you click or type, and act by the refs it gives you: that is what makes the action land on
 the control you actually saw rather than on whatever a guessed selector happens to match. If a step needs a human (a
 password, 2FA, a captcha, a payment), stop and report exactly which step is blocked — the bot will hand the user the

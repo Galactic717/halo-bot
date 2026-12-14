@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, appendFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { complete, type ChatMessage } from './provider.ts';
+import { readLines, writeFileSafe } from './files.ts';
 import type { Store } from './store.ts';
 import type { Settings } from './types.ts';
 
@@ -34,6 +35,12 @@ export function isMemorable(userMessage: string): boolean {
   if (text.length > 40 || text.includes('?')) return true;
   const normalized = text.toLowerCase().replace(/[\s!.…,~)\]]+$/g, '').replace(/\s+/g, ' ');
   return !TRIVIAL.has(normalized);
+}
+
+/** One thing the user said and what came back, waiting to be read for anything worth keeping. */
+export interface Exchange {
+  user: string;
+  assistant: string;
 }
 
 export class MemoryStore {
@@ -77,15 +84,7 @@ export class MemoryStore {
         if (m) out.push({ tier: 'profile', text: m[2]!, createdAt: Date.parse(m[1]!) });
       }
     }
-    if (existsSync(this.logPath())) {
-      for (const line of readFileSync(this.logPath(), 'utf8').split('\n')) {
-        if (!line.trim()) continue;
-        try {
-          const fact = JSON.parse(line) as MemoryFact;
-          if (fact.text) out.push(fact);
-        } catch { /* skip torn line */ }
-      }
-    }
+    for (const fact of readLines<MemoryFact>(this.logPath())) if (fact.text) out.push(fact);
     return out;
   }
 
@@ -102,25 +101,39 @@ export class MemoryStore {
       const lines = [...kept, { tier, text: clean, createdAt: now }].map(
         (f) => `- (${new Date(f.createdAt).toISOString().slice(0, 10)}) ${f.text}`,
       );
-      writeFileSync(this.profilePath(), `# Profile\n\n${lines.join('\n')}\n`, 'utf8');
+      writeFileSafe(this.profilePath(), `# Profile\n\n${lines.join('\n')}\n`);
       return;
     }
     appendFileSync(this.logPath(), `${JSON.stringify({ tier, text: clean, createdAt: now })}\n`, 'utf8');
+  }
+
+  private queuePath() { return join(this.dir, 'pending.jsonl'); }
+
+  /** Sets an exchange aside to be read for memories once the bot is idle. On disk, so quitting loses none. */
+  queue(exchange: Exchange) {
+    if (!isMemorable(exchange.user) || !existsSync(this.dir)) return;
+    appendFileSync(this.queuePath(), `${JSON.stringify({ user: exchange.user.slice(0, 4000), assistant: exchange.assistant.slice(0, 4000) })}\n`, 'utf8');
+  }
+
+  queued(): Exchange[] {
+    return readLines<Exchange>(this.queuePath());
+  }
+
+  clearQueue() {
+    rmSync(this.queuePath(), { force: true });
   }
 
   forget(text: string) {
     const target = text.trim().toLowerCase();
     const kept = this.list().filter((f) => f.text.toLowerCase() !== target);
     const profile = kept.filter((f) => f.tier === 'profile');
-    writeFileSync(
+    writeFileSafe(
       this.profilePath(),
       `# Profile\n\n${profile.map((f) => `- (${new Date(f.createdAt).toISOString().slice(0, 10)}) ${f.text}`).join('\n')}\n`,
-      'utf8',
     );
-    writeFileSync(
+    writeFileSafe(
       this.logPath(),
       kept.filter((f) => f.tier !== 'profile').map((f) => JSON.stringify(f)).join('\n') + '\n',
-      'utf8',
     );
   }
 
@@ -141,8 +154,8 @@ export class MemoryStore {
 
   /** Replaces the whole memory from the text form. Unknown lines are kept as log facts. */
   importText(text: string) {
-    writeFileSync(this.profilePath(), '# Profile\n\n', 'utf8');
-    writeFileSync(this.logPath(), '', 'utf8');
+    writeFileSafe(this.profilePath(), '# Profile\n\n');
+    writeFileSafe(this.logPath(), '');
     for (const raw of text.split('\n')) {
       const line = raw.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').trim();
       if (!line || line.startsWith('#')) continue;
@@ -161,7 +174,7 @@ export class MemoryStore {
 
     const lines = [
       'Memory: durable facts you have learned about the user and their world.',
-      `They live in ${this.dir} — profile.md and log/. Read or grep them when you need something older than this list.`,
+      'This is the recent part. SearchMemory finds older facts and anything said in this chat before.',
     ];
     if (profile.length > 0) {
       lines.push('', 'About the user:');
@@ -179,7 +192,7 @@ export class MemoryStore {
         shown += 1;
       }
       const omitted = rest.length - shown;
-      if (omitted > 0) lines.push(`(${omitted} more on disk — grep log/ for them.)`);
+      if (omitted > 0) lines.push(`(${omitted} more; SearchMemory finds them.)`);
     }
     return lines.join('\n');
   }
@@ -211,14 +224,15 @@ const EXTRACTION_SYSTEM = [
 
 const LINE = /^(profile|log|note|remove)\s*:\s*(.+)$/i;
 
-/** Runs after a turn, on a cheap non-streaming call. Failures are silent by design. */
-export async function extractMemories(
-  provider: Settings['provider'],
-  memory: MemoryStore,
-  userMessage: string,
-  agentMessage: string,
-): Promise<number> {
-  if (!isMemorable(userMessage)) return 0;
+/** More than this in one go and a small model starts mixing them up. */
+const EXCHANGES_AT_ONCE = 8;
+
+/**
+ * Reads what was said since last time for anything worth keeping. Throws when the model cannot be
+ * reached, so the caller keeps the queue and tries again later.
+ */
+export async function extractMemories(provider: Settings['provider'], memory: MemoryStore, exchanges: Exchange[]): Promise<number> {
+  if (exchanges.length === 0) return 0;
   const existing = memory.list().map((f) => f.text);
   const messages: ChatMessage[] = [
     { role: 'system', content: EXTRACTION_SYSTEM },
@@ -226,22 +240,16 @@ export async function extractMemories(
       role: 'user',
       content: [
         'Existing memory:',
-        existing.length ? existing.map((t) => `- ${t}`).join('\n') : '(empty)',
+        // The newest facts are the ones a new exchange repeats or corrects.
+        existing.length ? existing.slice(-120).map((t) => `- ${t}`).join('\n') : '(empty)',
         '',
-        'Latest exchange:',
-        `User: ${userMessage.trim() || '(no message)'}`,
-        `Assistant: ${agentMessage.trim() || '(no message)'}`,
+        exchanges.length > 1 ? `The latest ${Math.min(exchanges.length, EXCHANGES_AT_ONCE)} exchanges, oldest first:` : 'Latest exchange:',
+        ...exchanges.slice(-EXCHANGES_AT_ONCE).map((e) => `User: ${e.user.trim() || '(no message)'}\nAssistant: ${e.assistant.trim() || '(no message)'}\n`),
       ].join('\n'),
     },
   ];
 
-  let raw: string;
-  try {
-    raw = await complete(provider, messages);
-  } catch {
-    return 0;
-  }
-  const trimmed = raw.trim();
+  const trimmed = (await complete(provider, messages)).trim();
   if (!trimmed || trimmed.toUpperCase().startsWith('NONE')) return 0;
 
   let changes = 0;

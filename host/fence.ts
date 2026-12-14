@@ -39,6 +39,8 @@ const INTERNAL = new Set([
   'CopyToBox',
   'CopyFromBox',
   'GenerateImage',
+  // Halo's own directory of itself, and the wrappers whose inner result is fenced where it is made.
+  'FindTool',
   'SelfCheck',
   'MessageSubagent',
   // n8n's own answer to "did that save" is Halo's sentence, not the workflow's output. Everything a

@@ -87,7 +87,7 @@ export const WORKSPACE_TOOLS: Tool[] = [
       description: 'Replace an exact string inside a file in your box.',
       parameters: {
         type: 'object',
-        properties: { path: { type: 'string' }, old_string: { type: 'string' }, new_string: { type: 'string' } },
+        properties: { path: { type: 'string' }, old_string: { type: 'string' }, new_string: { type: 'string' }, all: { type: 'boolean', description: 'Replace every occurrence.' } },
         required: ['path', 'old_string', 'new_string'],
       },
     },
@@ -95,10 +95,19 @@ export const WORKSPACE_TOOLS: Tool[] = [
       const p = boxPath(ctx, str(args.path));
       if (!existsSync(p)) return { output: `No such file: ${str(args.path)}`, isError: true };
       const cur = readFileSync(p, 'utf8');
-      const old = str(args.old_string);
-      if (!cur.includes(old)) return { output: 'old_string not found in the file.', isError: true };
-      writeFileSync(p, cur.replace(old, str(args.new_string)), 'utf8');
-      return { output: 'Edited.' };
+      let old = str(args.old_string);
+      let next = str(args.new_string);
+      if (!old) return { output: 'old_string is empty. Give the exact text to replace, or use Write for a new file.', isError: true };
+      // The model sees and writes plain newlines; a file made on Windows has the other kind.
+      if (!cur.includes(old) && cur.includes('\r\n')) [old, next] = [old, next].map((s) => s.replace(/\r?\n/g, '\r\n')) as [string, string];
+      const found = cur.split(old).length - 1;
+      if (found === 0) return { output: 'old_string not found in the file. Read it again and copy the text exactly.', isError: true };
+      if (found > 1 && args.all !== true) {
+        return { output: `old_string is in the file ${found} times. Include more of the lines around it so it names one place, or set all to true.`, isError: true };
+      }
+      // Joined, not replace(): in a replacement string $& and $1 mean something, and code is full of them.
+      writeFileSync(p, cur.split(old).join(next), 'utf8');
+      return { output: found > 1 ? `Replaced in ${found} places.` : 'Edited.' };
     },
   },
 

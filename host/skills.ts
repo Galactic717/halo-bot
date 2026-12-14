@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { writeFileSafe } from './files.ts';
 import type { Store } from './store.ts';
 import type { Skill } from './types.ts';
 
@@ -16,7 +17,9 @@ export class SkillStore {
   }
 
   private slug(name: string): string {
-    return name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'skill';
+    // Letters of any alphabet: with Latin ones only, every Ukrainian skill was called "skill" and each
+    // new one replaced the last.
+    return name.trim().toLowerCase().normalize('NFC').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 60) || 'skill';
   }
 
   list(): Skill[] {
@@ -40,7 +43,7 @@ export class SkillStore {
   write(name: string, description: string, body: string): Skill {
     const id = this.slug(name);
     const content = `# ${name.trim()}\n> ${description.trim()}\n\n${body.trim()}\n`;
-    writeFileSync(join(this.dir, `${id}.md`), content, 'utf8');
+    writeFileSafe(join(this.dir, `${id}.md`), content);
     return { id, name: name.trim(), description: description.trim(), body: body.trim(), updatedAt: Date.now() };
   }
 

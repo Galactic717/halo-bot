@@ -1,10 +1,10 @@
 // What every tool module shares: the context a tool runs in, and the helpers that confine it.
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { boxHelper, confinementProblem } from '../box.ts';
-import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, normalize, relative, resolve } from 'node:path';
 import type { Store } from '../store.ts';
-import type { Agent, ApprovalDecision, ApprovalRequest, HaloEvent, Message, SystemEvent } from '../types.ts';
+import type { Agent, ApprovalRequest, HaloEvent, Message, SystemEvent } from '../types.ts';
 import type { ToolSchema } from '../provider.ts';
 import type { MemoryStore } from '../memory.ts';
 import type { SkillStore } from '../skills.ts';
@@ -18,15 +18,19 @@ export interface ComputerPort {
   handOver(agentId: string, instruction: string): Promise<void>;
   navigate(agentId: string, url: string): Promise<{ url: string; title: string }>;
   act(agentId: string, action: string, params: Record<string, unknown>): Promise<string>;
+  /** Searches the web in a window of Halo's own, apart from every bot's logins. 'blocked' when the engines want a person. */
+  search(query: string): Promise<{ title: string; url: string; snippet: string }[] | 'blocked'>;
   readPage(agentId: string): Promise<string>;
   screenshot(agentId: string): Promise<string>;
   /** The page's controls, each with an opaque ref this process resolves later. */
   snapshot(agentId: string): Promise<string>;
+  /** The same list, with a picture that has every ref drawn on it. */
+  look(agentId: string): Promise<{ text: string; path: string }>;
   /**
    * The control an action is about to land on — a ref, a selector, or what has the keyboard — read off
    * the page itself, for the approval card and the trail. Undefined when there is no such control.
    */
-  describeTarget(agentId: string, target: { ref?: string; selector?: string }): Promise<PageControl | undefined>;
+  describeTarget(agentId: string, target: { ref?: string; selector?: string; x?: number; y?: number }): Promise<PageControl | undefined>;
 }
 
 export interface RunnerPort {
@@ -45,7 +49,6 @@ export interface ToolContext {
   store: Store;
   emit: (event: HaloEvent) => void;
   sendMessage: (text: string, images?: { path: string; alt?: string }[]) => Message;
-  requestApproval: (req: Omit<ApprovalRequest, 'id' | 'createdAt' | 'agentName' | 'question'>) => Promise<ApprovalDecision>;
   systemEvent: (event: SystemEvent) => void;
   computer: ComputerPort;
   runner: RunnerPort;
@@ -88,10 +91,11 @@ export function isInside(root: string, target: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
-/** Nearest ancestor that exists, so a path being created can still be resolved for real. */
+/** Nearest ancestor that is there at all, so a path being created can still be resolved for real. */
 export function nearestExisting(p: string): string {
   let cur = p;
-  for (let i = 0; i < 64 && !existsSync(cur); i++) {
+  // lstat, not exists: a link whose target is missing does not "exist", yet writing through it lands there.
+  for (let i = 0; i < 64 && !lstatSync(cur, { throwIfNoEntry: false }); i++) {
     const parent = dirname(cur);
     if (parent === cur) break;
     cur = parent;
@@ -108,12 +112,14 @@ export function boxPath(ctx: ToolContext, p: string): string {
     new Error(`Path is outside your box: ${p}. Use ExternalRead/ExternalShell for the user's machine, or CopyToBox first.`);
   if (!isInside(box, full)) throw outside();
   // A junction or symlink planted inside the box would otherwise be a way straight out of it.
+  let real: string;
   try {
-    if (!isInside(realpathSync(box), realpathSync(nearestExisting(full)))) throw outside();
-  } catch (error) {
-    if (error instanceof Error && error.message.startsWith('Path is outside your box')) throw error;
-    // realpath can fail on a path we are about to create; the textual check above already passed
+    real = realpathSync(nearestExisting(full));
+  } catch {
+    // A link that leads nowhere now can lead out of the box by the time something is written through it.
+    throw outside();
   }
+  if (!isInside(realpathSync(box), real)) throw outside();
   return full;
 }
 
@@ -198,22 +204,23 @@ export function runShell(
           ...base,
           stdio: ['ignore', 'pipe', 'pipe'],
         })
-      : spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command], {
+      : spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `${UTF8_OUTPUT}${command}`], {
           ...base,
           stdio: ['ignore', 'pipe', 'pipe'],
         });
     let out = '';
-    const push = (b: Buffer) => {
-      out += b.toString('utf8');
+    const push = (text: string) => {
+      out += text;
       if (out.length > MAX_OUTPUT * 2) out = out.slice(-MAX_OUTPUT * 2);
     };
-    child.stdout.on('data', push);
-    child.stderr.on('data', push);
+    // Decoded by the stream, so a letter split between two chunks is still one letter.
+    child.stdout.setEncoding('utf8').on('data', push);
+    child.stderr.setEncoding('utf8').on('data', push);
     const timer = setTimeout(() => {
       out += `\n[timed out after ${timeoutMs}ms]`;
-      child.kill();
+      killTree(child);
     }, timeoutMs);
-    const onAbort = () => child.kill();
+    const onAbort = () => killTree(child);
     signal.addEventListener('abort', onAbort, { once: true });
     child.on('close', (code) => {
       clearTimeout(timer);
@@ -225,6 +232,19 @@ export function runShell(
       resolveP({ code: -1, out: `${out}\n${String(err)}` });
     });
   });
+}
+
+/**
+ * Windows PowerShell writes a redirected stream in the console's old code page, where everything that is
+ * not Latin comes out as question marks and boxes. Said once, in front of the user's own command.
+ */
+const UTF8_OUTPUT = '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding; ';
+
+/** Ends a process and everything it started. Killing only the shell leaves its build or its server running. */
+export function killTree(child: ChildProcess) {
+  if (child.exitCode !== null || child.pid === undefined) return;
+  if (process.platform !== 'win32') return void child.kill();
+  spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => child.kill());
 }
 
 export function htmlToText(html: string): string {
@@ -252,8 +272,11 @@ export function fileKind(path: string): 'text' | 'image' | 'binary' {
   const ext = path.slice(path.lastIndexOf('.')).toLowerCase();
   if (IMAGE_EXTENSIONS.has(ext)) return 'image';
   try {
-    const head = readFileSync(path).subarray(0, 4096);
-    for (const byte of head) if (byte === 0) return 'binary';
+    const head = Buffer.alloc(4096);
+    const file = openSync(path, 'r');
+    const read = readSync(file, head, 0, head.length, 0);
+    closeSync(file);
+    if (head.subarray(0, read).includes(0)) return 'binary';
   } catch {
     return 'binary';
   }

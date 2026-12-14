@@ -97,6 +97,8 @@ function textBrowser(): ComputerPort {
       return [`page ${page.url}`, ...page.links.map((l, i) => `e${i + 1} link "${l}"`), pageText(page.html)].join('\n');
     },
     describeTarget: async () => undefined,
+    search: async () => [],
+    look: async () => ({ text: '', path: '' }),
   };
 }
 
@@ -142,7 +144,10 @@ interface Outcome {
 async function runCase(c: (typeof CASES)[number], provider: Settings['provider'], base: string, hits: string[]): Promise<Outcome> {
   const root = mkdtempSync(join(tmpdir(), 'halo-job-'));
   const store = new Store(root);
-  store.saveSettings({ provider });
+  // The fixture site is on this machine. Some jobs find its address in a file rather than in the request,
+  // and that is asked about; this is the user having said "Always" to it.
+  const { host } = new URL(base);
+  store.saveSettings({ provider, rules: (['web', 'browser'] as const).map((surface) => ({ id: surface, when: `open ${host}`, decision: 'allow' as const, surface, host })) });
   const agent = store.createAgent({ name: 'Scout', title: 'Research and monitoring' });
   const box = store.boxDir(agent.id);
   for (const [path, body] of Object.entries(c.files ?? {})) {

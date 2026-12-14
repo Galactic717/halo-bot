@@ -137,6 +137,8 @@ function stubComputer(): ComputerPort {
     screenshot: async () => '',
     snapshot: async () => 'e1 button "Send"',
     describeTarget: async () => ({ role: 'button', name: 'Send' }),
+    search: async () => [],
+    look: async () => ({ text: '', path: '' }),
   };
 }
 

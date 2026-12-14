@@ -59,6 +59,8 @@ export interface UsageRow {
   seconds: number;
   /** What the provider says the call cost, in USD. Only hosted routers report it. */
   costUsd?: number;
+  /** Prompt tokens the server already had from the call before. */
+  cachedTokens?: number;
 }
 
 export interface Channel {
@@ -104,13 +106,21 @@ export interface Skill {
   updatedAt: number;
 }
 
+/** One line of the plan a bot keeps for a longer job. */
+export interface Todo {
+  content: string;
+  status: 'pending' | 'in_progress' | 'completed';
+}
+
 /** A muted, centered line in the transcript: permissions, routines, memory writes, handoffs. */
 export interface SystemEvent {
-  kind: 'permission' | 'routine' | 'memory' | 'agent' | 'handoff' | 'note';
+  kind: 'permission' | 'routine' | 'memory' | 'agent' | 'handoff' | 'note' | 'failure';
   label: string;
   chip?: string;
   /** When the chip is a bot, its avatar is shown next to the name. */
   chipAgentId?: string;
+  /** A button on the line. resume lets the bot carry on from where the turn ended. */
+  action?: { label: string; kind: 'resume' };
 }
 
 export interface Message {
@@ -134,6 +144,8 @@ export type ApprovalSurface =
   | 'external_read'
   | 'shell'
   | 'browser'
+  /** An address fetched or opened that is on the user's own network, or that carries data out. */
+  | 'web'
   | 'file_write'
   | 'agent_write'
   /**
@@ -165,6 +177,10 @@ export interface ApprovalRequest {
   intent?: string;
   /** The file or folder on the user's machine, when there is one. "Always" is scoped to its folder. */
   path?: string;
+  /** The room the bot was working in when it asked. */
+  channelId?: string;
+  /** The address, when the question is about one. */
+  url?: string;
   /** The tool that asked, for a remembered rule about a plugin's tool. */
   tool?: string;
 }
@@ -240,6 +256,8 @@ export interface AutoReviewRule {
   commandExact?: boolean;
   /** Narrows the rule to files in this folder and below. */
   folder?: string;
+  /** Narrows the rule to one machine, as host or host:port. */
+  host?: string;
   /** Narrows the rule to one tool by name; what "Always allow" writes for a plugin's tool. */
   tool?: string;
   /**
@@ -310,8 +328,10 @@ export interface Settings {
     maxSteps: number;
     /** Cheap model for memory extraction and risk review; empty means reuse the main one. */
     helperModel: string;
-    /** Tokens of history kept before older turns are folded into a summary. */
+    /** Tokens of history kept before older turns are folded into a summary; 0 reads the window off the server. */
     contextBudget: number;
+    /** Whether a reasoning model thinks before it answers. auto leaves it to the server. */
+    thinking: 'auto' | 'on' | 'off';
     /** Send screenshots and attached images to the model. Turn off for text-only models. */
     vision: boolean;
     /** OpenAI-compatible image endpoint; empty disables GenerateImage. */
@@ -342,6 +362,7 @@ export interface Settings {
   onboarded: boolean;
   minimizeToTray: boolean;
   rules: AutoReviewRule[];
+  /** endpoint: a SearXNG of the user's own; empty searches in a browser window of Halo's own. */
   webSearch: { enabled: boolean; endpoint: string };
   /**
    * The user's own n8n, so a bot can read, write and fire their automations.
@@ -365,6 +386,8 @@ export interface Settings {
     setup?: { key: string; label: string; hint?: string; placeholder?: string; flag?: string }[];
     /** Secrets, sealed with the OS keychain before they reach disk. */
     env?: Record<string, string>;
+    /** Headers for a remote server, Authorization among them. Sealed the same way. */
+    headers?: Record<string, string>;
     /** Non-secret answers appended to the command line. */
     config?: Record<string, string>;
     enabled?: boolean;
@@ -391,6 +414,10 @@ export type HaloEvent =
   | { type: 'agents'; agents: Agent[] }
   | { type: 'message'; message: Message }
   | { type: 'message.patch'; agentId: string; messageId: string; text?: string; reactions?: string[] }
+  | { type: 'message.removed'; agentId: string; messageId: string }
+  | { type: 'todos'; agentId: string; todos: Todo[] }
+  /** The model's reasoning while it streams. Shown live, never stored. */
+  | { type: 'thinking'; agentId: string; text: string }
   | { type: 'tool'; agentId: string; messageId: string; call: ToolCallRecord }
   | { type: 'status'; agentId: string; status: AgentStatus; note?: string }
   | { type: 'approval'; approval: ApprovalRequest }

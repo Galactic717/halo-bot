@@ -15,6 +15,8 @@ const stubComputer: ComputerPort = {
   async screenshot() { return 'stub.png'; },
   async snapshot() { return 'stub snapshot'; },
   async describeTarget() { return undefined; },
+  async search() { return []; },
+  async look() { return { text: '', path: '' }; },
 };
 
 const root = mkdtempSync(join(tmpdir(), 'halo-e2e-'));

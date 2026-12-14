@@ -494,7 +494,7 @@ function registerIpc() {
   });
   handle('halo:computer.hide', () => computer.hide());
   handle('halo:computer.bounds', (_e, bounds: Rectangle) => computer.setBounds(bounds));
-  handle('halo:computer.navigate', (_e, agentId: string, url: string) => computer.navigate(agentId, url));
+  handle('halo:computer.navigate', (_e, agentId: string, url: string) => computer.open(agentId, url));
   handle('halo:computer.thumbnail', (_e, agentId: string) => computer.thumbnail(agentId));
   handle('halo:computer.preview', (_e, agentId: string, bounds: Rectangle) => computer.preview(agentId, bounds));
   handle('halo:computer.preview.clear', () => computer.clearPreview());

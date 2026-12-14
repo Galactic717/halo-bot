@@ -60,6 +60,8 @@ export function parsePortableBot(raw: unknown): PortableBot | null {
   const skills = Array.isArray(value.skills)
     ? (value.skills as Record<string, unknown>[])
         .filter((skill) => typeof skill?.file === 'string' && typeof skill?.body === 'string')
+        // A recipe is a markdown file. Anything else in here is somebody trying to place a file.
+        .filter((skill) => /^[\p{L}\p{N} _-]+\.md$/u.test(String(skill.file)))
         .map((skill) => ({ file: String(skill.file), body: String(skill.body) }))
     : [];
 

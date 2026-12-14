@@ -1,10 +1,13 @@
 import { WebContentsView, session, type BaseWindow, type Rectangle } from 'electron';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { basename, extname, join, resolve, sep } from 'node:path';
 import type { ComputerPort } from '../host/tools';
 import { describeTrace, drainRecorder, injectRecorder, parseRecordedLine, type TeachEvent } from './teach';
 import type { ControlState, HaloEvent } from '../host/types';
 import type { PageControl } from '../host/risk';
+import { isPrivateHost, webUrl } from '../host/net';
+import { log } from '../host/log';
+import { chooseOption, clickDirectly, describeControl, drawRefs, eraseRefs, focusForTyping, inPage, locate, markForUpload, readResults, readText, scrollPage, takeSnapshot, untilQuiet } from './page';
 
 /**
  * A refusal because a person is driving. Distinct from a failure, so the bot can be told to wait
@@ -28,12 +31,28 @@ export class StaleRefError extends Error {
 /** An unanswered request for help stops being shown after this, rather than following the bot to tomorrow. */
 const HELP_REQUEST_TTL_MS = 10 * 60_000;
 
-interface SnapshotEntry {
-  /** Which snapshot these refs came from. A ref only resolves against its own generation. */
-  generation: number;
-  url: string;
-  elements: Map<string, { ref: string; role: string; name: string; selector: string }>;
-}
+/** Where an action points: a ref from the last snapshot, a selector or visible text, or a spot on a picture. */
+type Target = { ref?: string; selector?: string; x?: number; y?: number };
+
+/** The keys a bot can press, as Chromium wants them named. */
+const KEYS: Record<string, { key: string; code: string; vk: number; text?: string }> = {
+  enter: { key: 'Enter', code: 'Enter', vk: 13, text: '\r' },
+  tab: { key: 'Tab', code: 'Tab', vk: 9 },
+  escape: { key: 'Escape', code: 'Escape', vk: 27 },
+  backspace: { key: 'Backspace', code: 'Backspace', vk: 8 },
+  delete: { key: 'Delete', code: 'Delete', vk: 46 },
+  space: { key: ' ', code: 'Space', vk: 32, text: ' ' },
+  arrowup: { key: 'ArrowUp', code: 'ArrowUp', vk: 38 },
+  arrowdown: { key: 'ArrowDown', code: 'ArrowDown', vk: 40 },
+  arrowleft: { key: 'ArrowLeft', code: 'ArrowLeft', vk: 37 },
+  arrowright: { key: 'ArrowRight', code: 'ArrowRight', vk: 39 },
+  home: { key: 'Home', code: 'Home', vk: 36 },
+  end: { key: 'End', code: 'End', vk: 35 },
+  pageup: { key: 'PageUp', code: 'PageUp', vk: 33 },
+  pagedown: { key: 'PageDown', code: 'PageDown', vk: 34 },
+};
+const KEY_NAMES: Record<string, string> = { return: 'enter', esc: 'escape', del: 'delete', up: 'arrowup', down: 'arrowdown', left: 'arrowleft', right: 'arrowright', ' ': 'space' };
+const MODIFIERS: Record<string, number> = { alt: 1, control: 2, ctrl: 2, meta: 4, cmd: 4, shift: 8 };
 
 const HOME = 'https://duckduckgo.com';
 
@@ -63,6 +82,8 @@ interface Screen {
   attached: boolean;
   previewCss?: string;
   lastUsed: number;
+  /** Files the page has handed over since the bot was last told. */
+  downloads: string[];
 }
 
 /**
@@ -74,8 +95,8 @@ const MAX_LIVE_SCREENS = 3;
 
 /**
  * The bot's computer: a real Chromium window the user can watch and take over.
- * One screen per bot, all sharing a persistent session so logins survive restarts —
- * the same "sign in once, the bot keeps using it" model as the original.
+ * One screen per bot, each with a persistent session of its own, so logins survive restarts and one bot
+ * cannot reach a site another signed in to.
  */
 export class Computer implements ComputerPort {
   private screens = new Map<string, Screen>();
@@ -88,9 +109,11 @@ export class Computer implements ComputerPort {
   private teaching: { agentId: string; startedAt: number; events: TeachEvent[]; timer: NodeJS.Timeout } | null = null;
   /** Who is driving each bot's browser. Absent means the bot has it, which is the normal case. */
   private control = new Map<string, ControlState>();
-  /** The elements the last snapshot named, per bot, so a ref is resolved here and not by the model. */
-  private snapshots = new Map<string, SnapshotEntry>();
-  private generation = 0;
+  /** Bots whose page has been looked at since it last changed, and so whose refs still mean something. */
+  private looked = new Set<string>();
+  /** Downloads of one bot's browser session go into its box; set up once per session. */
+  private downloadsWired = new Set<string>();
+  private searcher: { view: WebContentsView; idle: NodeJS.Timeout } | null = null;
 
   constructor(
     private window: BaseWindow,
@@ -112,12 +135,22 @@ export class Computer implements ComputerPort {
         backgroundThrottling: false,
         sandbox: true,
         contextIsolation: true,
+        // alert() would put a box on the user's desktop and hold the page until somebody clicked it.
+        disableDialogs: true,
       },
     });
     view.setBackgroundColor('#111111');
     view.webContents.setWindowOpenHandler(({ url }) => {
-      void view.webContents.loadURL(url);
+      // A new tab opens in place, and only the web does: a page must not walk the bot into file:.
+      if (webUrl(url) && /^https?:/i.test(url)) void view.webContents.loadURL(url).catch(() => {});
       return { action: 'deny' };
+    });
+    view.webContents.on('will-prevent-unload', (event) => event.preventDefault());
+    view.webContents.on('will-navigate', (event) => {
+      // A page on the web sending the bot to the user's router or a local service is never a link it meant to follow.
+      const to = URL.parse(event.url);
+      const from = URL.parse(view.webContents.getURL());
+      if (to && from && /^https?:$/.test(to.protocol) && isPrivateHost(to.hostname) && !isPrivateHost(from.hostname)) event.preventDefault();
     });
     const report = () => {
       this.emit({
@@ -132,7 +165,7 @@ export class Computer implements ComputerPort {
     // ref cited after a click that navigated into "take a fresh snapshot" rather than into a click on
     // whatever now sits at that ref.
     const pageChanged = () => {
-      this.snapshots.delete(agentId);
+      this.looked.delete(agentId);
       report();
     };
     view.webContents.on('did-navigate', pageChanged);
@@ -160,7 +193,8 @@ export class Computer implements ComputerPort {
     });
     view.webContents.on('did-navigate-in-page', pageChanged);
     view.webContents.on('page-title-updated', report);
-    const screen: Screen = { view, attached: true, lastUsed: Date.now() };
+    const screen: Screen = { view, attached: true, lastUsed: Date.now(), downloads: [] };
+    this.wireDownloads(agentId, view.webContents.session);
     this.window.contentView.addChildView(view);
     view.setBounds(OFFSCREEN);
     view.setVisible(true);
@@ -240,13 +274,19 @@ export class Computer implements ComputerPort {
   preview(agentId: string, bounds: Rectangle) {
     if (this.visibleAgentId || this.suspended) return;
     if (this.previewAgentId && this.previewAgentId !== agentId) this.park(this.previewAgentId);
+    // Only a browser the bot has open. Looking at a bot used to start one for it, and a search page in it.
+    if (!this.screens.has(agentId)) {
+      this.previewAgentId = null;
+      this.previewBounds = null;
+      return;
+    }
     this.previewAgentId = agentId;
     this.previewBounds = bounds;
     const s = this.screen(agentId);
     s.view.setBounds(bounds);
     s.view.webContents.setZoomFactor(Math.max(0.1, Math.min(1, bounds.width / VIRTUAL_WIDTH)));
     s.view.setVisible(true);
-    void this.ensure(agentId).then(() => this.setPreviewChrome(s, true));
+    void this.setPreviewChrome(s, true);
   }
 
   clearPreview() {
@@ -371,7 +411,7 @@ export class Computer implements ComputerPort {
     this.setControl(agentId, { holder: 'bot', since: Date.now(), requested: false });
     // The page almost certainly moved while they were driving, so nothing the bot is still holding
     // describes it any more.
-    this.snapshots.delete(agentId);
+    this.looked.delete(agentId);
   }
 
   /** Throws when a person is driving. Called by every acting path, never by a read. */
@@ -379,163 +419,63 @@ export class Computer implements ComputerPort {
     if (this.controlOf(agentId).holder === 'human') throw new HumanHasControlError();
   }
 
-  // ---------------------------------------------------------------- snapshot
+  // ---------------------------------------------------------------- looking
 
   /**
    * The controls on the page, each with an opaque ref.
    *
-   * A ref, not a selector the model made up. The mapping is held here, so an action names something
-   * this process resolved from a page it actually looked at: "click e12" cannot become a click on
-   * whatever the model wished were there. It also makes the approval card able to say what is being
-   * pressed, which a raw CSS selector never could. The generation counter means a ref from a
-   * superseded page resolves to nothing rather than to whatever now holds that ref.
+   * A ref, not a selector the model made up. The element behind it is held in a world the page cannot
+   * reach, so "click e12" cannot become a click on whatever the model wished were there, or on whatever
+   * the page put there since: a control that is gone resolves to nothing.
    */
   async snapshot(agentId: string): Promise<string> {
-    const wc = this.screen(agentId).view.webContents;
-    // Stamped into the attribute below, so a selector this snapshot wrote can never match a node a
-    // different snapshot marked. Without it, a single-page app that recycles a DOM node keeps last
-    // snapshot's `data-halo-ref` on a control whose label has since changed — and the approval card
-    // then names one button while the click lands on another.
-    const generation = ++this.generation;
-    /*
-     * The accessible name and role of everything on the page a person could act on.
-     *
-     * Not Playwright's `mode: "ai"` tree, which would mean a second browser beside the one Halo
-     * already owns — the wrong trade for an app whose whole point is *this* Chromium with *these*
-     * logins. It is the same idea done in the page: resolve the name the way a screen reader would
-     * (aria-labelledby, then aria-label, then the associated <label>, then placeholder, title, alt,
-     * then text), and take the roles rather than the tags, so a `div[role=button]` is a button and a
-     * custom component with a proper label is visible instead of skipped.
-     *
-     * The ref is written onto the node as an attribute, so resolving it later is a selector this
-     * process wrote rather than one the model guessed.
-     */
-    const script = `(() => {
-      const clean = (s) => (s || '').replace(/\\s+/g, ' ').trim();
-      const visible = (el) => {
-        const r = el.getBoundingClientRect();
-        if (r.width < 2 || r.height < 2) return false;
-        const style = getComputedStyle(el);
-        return style.visibility !== 'hidden' && style.display !== 'none' && style.opacity !== '0';
-      };
-      const roleOf = (el) => {
-        const explicit = el.getAttribute('role');
-        if (explicit) return explicit.split(/\\s+/)[0];
-        const tag = el.tagName.toLowerCase();
-        if (tag === 'a') return el.hasAttribute('href') ? 'link' : 'generic';
-        if (tag === 'button' || tag === 'summary') return 'button';
-        if (tag === 'select') return 'combobox';
-        if (tag === 'textarea') return 'textbox';
-        if (tag === 'input') {
-          const t = (el.getAttribute('type') || 'text').toLowerCase();
-          if (t === 'checkbox' || t === 'radio') return t;
-          if (t === 'submit' || t === 'button' || t === 'reset' || t === 'image') return 'button';
-          if (t === 'range') return 'slider';
-          if (t === 'search') return 'searchbox';
-          if (t === 'hidden') return '';
-          return 'textbox';
-        }
-        if (el.isContentEditable) return 'textbox';
-        return 'generic';
-      };
-      // Roughly the accessible-name computation, in the order a screen reader applies it.
-      const nameOf = (el) => {
-        const by = el.getAttribute('aria-labelledby');
-        if (by) {
-          const parts = by.split(/\\s+/).map((id) => document.getElementById(id)).filter(Boolean);
-          const joined = clean(parts.map((n) => n.innerText || n.textContent || '').join(' '));
-          if (joined) return joined;
-        }
-        const label = el.getAttribute('aria-label');
-        if (clean(label)) return clean(label);
-        if (el.id) {
-          const associated = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
-          if (associated && clean(associated.innerText)) return clean(associated.innerText);
-        }
-        const wrapping = el.closest('label');
-        if (wrapping && clean(wrapping.innerText)) return clean(wrapping.innerText);
-        for (const attr of ['placeholder', 'title', 'alt', 'value', 'name']) {
-          const v = clean(el.getAttribute(attr));
-          if (v) return v;
-        }
-        return clean(el.innerText || el.textContent || '');
-      };
-      const selector = 'a, button, summary, input, textarea, select, [role], [contenteditable=""], [contenteditable="true"], [tabindex]';
-      const acting = new Set(['button','link','checkbox','radio','textbox','searchbox','combobox','listbox','option','slider','spinbutton','switch','tab','menuitem','menuitemcheckbox','menuitemradio','treeitem']);
-      const out = [];
-      let n = 0;
-      for (const el of document.querySelectorAll(selector)) {
-        const role = roleOf(el);
-        if (!acting.has(role)) continue;
-        if (!visible(el)) continue;
-        if (el.disabled === true || el.getAttribute('aria-disabled') === 'true') continue;
-        const name = nameOf(el);
-        if (!name) continue;
-        n += 1;
-        const tag = 'g${generation}e' + n;
-        el.setAttribute('data-halo-ref', tag);
-        const state = el.checked === true ? ' [checked]' : el.getAttribute('aria-expanded') === 'true' ? ' [expanded]' : '';
-        out.push({ ref: 'e' + n, role: role + state, name: name.slice(0, 80), selector: '[data-halo-ref="' + tag + '"]' });
-        if (out.length >= 150) break;
-      }
-      return JSON.stringify({ url: location.href, title: document.title, elements: out });
-    })()`;
-    const raw = (await wc.executeJavaScript(script, true)) as string;
-    const page = JSON.parse(raw) as {
-      url: string;
-      title: string;
-      elements: { ref: string; role: string; name: string; selector: string }[];
-    };
-    this.snapshots.set(agentId, {
-      generation,
-      url: page.url,
-      elements: new Map(page.elements.map((e) => [e.ref, e])),
-    });
-    const listed = page.elements.map((e) => `${e.ref}  ${e.role}  "${e.name}"`).join('\n');
-    return `# ${page.title}\n${page.url}\nsnapshot ${generation}\n\n${listed || '(no controls found)'}`;
+    const page = await inPage(this.screen(agentId).view.webContents, takeSnapshot, 150);
+    this.looked.add(agentId);
+    const listed = page.controls.map((c) => `${c.ref}  ${c.role}  "${c.name}"${c.state ? `  [${c.state}]` : ''}`).join('\n');
+    return `# ${page.title}\n${page.url}\n\n${listed || '(no controls found)'}${page.more ? `\n(${page.more} more further down; scroll and look again)` : ''}`;
   }
 
-  /**
-   * What an action is about to land on, read off the page at the moment of asking.
-   *
-   * Undefined rather than a throw, because the approval gate still has to run on an action whose
-   * element could not be identified: a rule written about a page the bot has not snapshotted should
-   * still be able to refuse it. Looked up live rather than from the snapshot, so a button that was
-   * relabelled since is judged by what it says now.
-   */
-  async describeTarget(agentId: string, target: { ref?: string; selector?: string }): Promise<PageControl | undefined> {
-    const known = target.ref ? this.snapshots.get(agentId)?.elements.get(target.ref) : undefined;
-    const selector = known?.selector ?? target.selector ?? '';
-    if (target.ref && !known) return undefined;
-    const script = `(() => {
-      const clean = (s) => (s || '').replace(/\\s+/g, ' ').trim();
-      const label = (n) => n ? clean(n.getAttribute('aria-label') || n.innerText || n.value || n.getAttribute('title') || '') : '';
-      const want = ${JSON.stringify(selector)};
-      let el = null;
-      try { el = want ? document.querySelector(want) : document.activeElement; } catch (e) { el = null; }
-      if (!el || el === document.body) return null;
-      const form = el.closest('form');
-      const submit = form && form.querySelector('button[type=submit], input[type=submit], button:not([type])');
-      const type = (el.getAttribute('type') || '').toLowerCase();
-      const search = type === 'search' || el.getAttribute('role') === 'searchbox' || !!(el.closest('[role=search]'))
-        || /^(q|query|search|s)$/i.test(el.getAttribute('name') || '') || /search|пошук|поиск/i.test((el.getAttribute('placeholder') || '') + ' ' + (el.getAttribute('aria-label') || ''));
-      const tag = el.tagName.toLowerCase();
-      const button = tag === 'button' || tag === 'summary' || ['submit', 'button', 'image', 'reset'].includes(type);
-      const role = el.getAttribute('role') || (button ? 'button' : tag === 'a' ? 'link' : tag === 'input' || tag === 'textarea' || el.isContentEditable ? 'textbox' : 'generic');
-      return { role, name: label(el).slice(0, 120), search, submits: label(submit).slice(0, 120), composer: tag === 'textarea' || el.isContentEditable === true };
-    })()`;
-    let seen: PageControl | null = null;
+  async describeTarget(agentId: string, target: Target): Promise<PageControl | undefined> {
+    const seen = await inPage(this.screen(agentId).view.webContents, describeControl, target).catch(() => null);
+    if (seen) return seen;
+    // Not on the page as given: the click will look for a control with this text, so judge the text.
+    return target.selector ? { role: '', name: target.selector.replace(/^["']|["']$/g, '') } : undefined;
+  }
+
+  async readPage(agentId: string): Promise<string> {
+    const page = await inPage(this.screen(agentId).view.webContents, readText, 14_000);
+    return `# ${page.title}\n${page.url}\n\n${page.text}${page.cut ? `\n[… ${page.cut} more characters]` : ''}\n\n(${page.controls} links and controls; snapshot lists them with refs.)${this.newDownloads(agentId)}`;
+  }
+
+  /** A picture of the page with every ref drawn on it, for a page that only makes sense to the eye. */
+  async look(agentId: string): Promise<{ text: string; path: string }> {
+    const text = await this.snapshot(agentId);
+    const contents = this.screen(agentId).view.webContents;
+    await inPage(contents, drawRefs);
     try {
-      seen = (await this.screen(agentId).view.webContents.executeJavaScript(script, true)) as PageControl | null;
-    } catch {
-      /* the page is mid-navigation; fall back to what the snapshot said */
+      return { text, path: await this.screenshot(agentId) };
+    } finally {
+      await inPage(contents, eraseRefs).catch(() => {});
     }
-    if (!seen) {
-      if (known) return { role: known.role, name: known.name };
-      // Not a selector at all: the click will look for a control with this text, so judge the text.
-      return target.selector ? { role: '', name: target.selector.replace(/^["']|["']$/g, '') } : undefined;
+  }
+
+  /** Waits for a page to finish loading and then to stop moving, so the next look sees where the last act led. */
+  private async settle(agentId: string): Promise<void> {
+    const contents = this.screen(agentId).view.webContents;
+    // A click that navigates takes a moment to say so.
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    if (contents.isLoading()) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(done, 15_000);
+        function done() {
+          clearTimeout(timer);
+          contents.off('did-stop-loading', done);
+          resolve();
+        }
+        contents.on('did-stop-loading', done);
+      });
     }
-    return known ? { ...seen, role: known.role, name: seen.name || known.name } : seen;
+    await Promise.race([inPage(contents, untilQuiet, 300, 3000).catch(() => {}), new Promise((resolve) => setTimeout(resolve, 3500))]);
   }
 
   // ---------------------------------------------------------------- teaching
@@ -588,134 +528,220 @@ export class Computer implements ComputerPort {
     return { agentId: session.agentId, steps: describeTrace(session.events), count: session.events.length };
   }
 
+  // ----------------------------------------------------------------- acting
+
   async navigate(agentId: string, url: string) {
     this.assertBotHasControl(agentId);
-    // The page is about to change, so the refs the bot is holding describe something that is gone.
-    this.snapshots.delete(agentId);
-    const s = this.screen(agentId);
-    const target = /^https?:\/\//i.test(url) ? url : `https://${url}`;
+    return this.open(agentId, url);
+  }
+
+  /** The address bar, which is the person's whoever has the wheel. */
+  async open(agentId: string, url: string) {
+    const target = webUrl(url);
+    if (!target) throw new Error(`${url} is not a web address`);
+    const contents = this.screen(agentId).view.webContents;
     try {
-      await s.view.webContents.loadURL(target);
+      await contents.loadURL(target.href);
     } catch (error) {
+      // Aborted means another page or a download took its place, which is not a failure.
       const message = String((error as Error).message ?? error);
-      if (!message.includes('ERR_ABORTED')) throw error;
+      if (!message.includes('ERR_ABORTED')) throw new Error(`${target.host} could not be opened: ${/ERR_[A-Z_]+/.exec(message)?.[0] ?? message}`, { cause: error });
     }
     await this.settle(agentId);
-    return { url: s.view.webContents.getURL(), title: s.view.webContents.getTitle() };
-  }
-
-  private settle(agentId: string): Promise<void> {
-    const wc = this.screen(agentId).view.webContents;
-    if (!wc.isLoading()) return Promise.resolve();
-    return new Promise((resolve) => {
-      const done = () => resolve();
-      wc.once('did-stop-loading', done);
-      setTimeout(done, 15_000);
-    });
-  }
-
-  async readPage(agentId: string): Promise<string> {
-    const wc = this.screen(agentId).view.webContents;
-    const script = `(() => {
-      const clean = (s) => (s || '').replace(/\\s+/g, ' ').trim();
-      const text = clean(document.body ? document.body.innerText : '');
-      const controls = [];
-      const nodes = document.querySelectorAll('a[href], button, input, textarea, select, [role=button], [role=link]');
-      for (const el of nodes) {
-        const r = el.getBoundingClientRect();
-        if (r.width < 2 || r.height < 2) continue;
-        const label = clean(el.getAttribute('aria-label') || el.innerText || el.value || el.placeholder || el.name || '');
-        if (!label) continue;
-        const sel = el.id ? '#' + CSS.escape(el.id) : (el.name ? el.tagName.toLowerCase() + '[name="' + el.name + '"]' : '');
-        controls.push('- ' + el.tagName.toLowerCase() + ' "' + label.slice(0, 60) + '"' + (sel ? ' selector=' + sel : ''));
-        if (controls.length > 60) break;
-      }
-      return JSON.stringify({ url: location.href, title: document.title, text: text.slice(0, 12000), controls: controls.join('\\n') });
-    })()`;
-    const raw = (await wc.executeJavaScript(script, true)) as string;
-    const page = JSON.parse(raw) as { url: string; title: string; text: string; controls: string };
-    return `# ${page.title}\n${page.url}\n\n${page.text}\n\n## Clickable / fillable\n${page.controls || '(none found)'}`;
+    return { url: contents.getURL(), title: contents.getTitle() };
   }
 
   async act(agentId: string, action: string, params: Record<string, unknown>): Promise<string> {
     this.assertBotHasControl(agentId);
-    const wc = this.screen(agentId).view.webContents;
+    const { view } = this.screen(agentId);
+    const contents = view.webContents;
     const text = typeof params.text === 'string' ? params.text : '';
     const ref = typeof params.ref === 'string' ? params.ref.trim() : '';
-    /*
-     * A cited ref resolves here or the action is refused.
-     *
-     * Falling back to the raw text when a ref does not resolve is the failure mode this whole
-     * mechanism exists to prevent: the approval card would have named the button from the snapshot,
-     * and the click would land on whatever that ref points at now. A stale citation is a reason to
-     * take a fresh snapshot, not to guess.
-     */
-    let selector = typeof params.selector === 'string' ? params.selector : '';
-    if (ref) {
-      const entry = this.snapshots.get(agentId);
-      const element = entry?.elements.get(ref);
-      if (!element) throw new StaleRefError(ref);
-      selector = element.selector;
-    }
+    if (ref && !this.looked.has(agentId)) throw new StaleRefError(ref);
+    const target: Target = ref
+      ? { ref }
+      : typeof params.x === 'number' && typeof params.y === 'number'
+        ? { x: params.x, y: params.y }
+        : { selector: typeof params.selector === 'string' && params.selector ? params.selector : action === 'click' ? text : '' };
+    const after = async (what: string) => {
+      await this.settle(agentId);
+      return `${what} Now on "${contents.getTitle()}" ${contents.getURL()}${this.newDownloads(agentId)}`;
+    };
 
     if (action === 'back') {
-      if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
-      await this.settle(agentId);
-      return `Back to ${wc.getURL()}`;
+      if (!contents.navigationHistory.canGoBack()) return 'There is no page to go back to.';
+      contents.navigationHistory.goBack();
+      return after('Went back.');
     }
-
-    if (action === 'scroll') {
-      const amount = typeof params.amount === 'number' ? params.amount : 600;
-      await wc.executeJavaScript(`window.scrollBy(0, ${amount}); 'ok'`, true);
-      return `Scrolled ${amount}px.`;
-    }
-
+    if (action === 'scroll') return inPage(contents, scrollPage, typeof params.amount === 'number' ? params.amount : 600);
     if (action === 'press') {
-      const key = typeof params.key === 'string' ? params.key : 'Enter';
-      wc.focus();
-      wc.sendInputEvent({ type: 'keyDown', keyCode: key });
-      wc.sendInputEvent({ type: 'char', keyCode: key });
-      wc.sendInputEvent({ type: 'keyUp', keyCode: key });
-      await this.settle(agentId);
-      return `Pressed ${key}.`;
+      const key = typeof params.key === 'string' && params.key ? params.key : 'Enter';
+      await this.pressKey(contents, key);
+      return after(`Pressed ${key}.`);
     }
 
-    if (action === 'click' || action === 'type') {
-      const script = `(() => {
-        const want = ${JSON.stringify(selector)};
-        const findByText = (t) => {
-          const all = document.querySelectorAll('a, button, [role=button], input[type=submit], label, li, div, span');
-          const needle = t.toLowerCase();
-          for (const el of all) {
-            const label = (el.getAttribute('aria-label') || el.innerText || el.value || '').trim().toLowerCase();
-            if (label && label.length < 120 && label.includes(needle)) return el;
-          }
-          return null;
-        };
-        let el = null;
-        try { el = want ? document.querySelector(want) : null; } catch (e) { el = null; }
-        if (!el && want) el = findByText(want.replace(/^["']|["']$/g, ''));
-        if (!el) return 'NOT_FOUND';
-        el.scrollIntoView({ block: 'center' });
-        if (${JSON.stringify(action)} === 'click') {
-          el.click();
-          return 'clicked ' + (el.tagName || '');
+    if (!['click', 'hover', 'type', 'upload'].includes(action)) return `Unknown browser action: ${action}`;
+    if (!ref && target.x === undefined && !target.selector && action !== 'type') return 'Say what to act on: a ref from a snapshot.';
+    const place = await inPage(contents, locate, target);
+    if (!place) {
+      if (ref) throw new StaleRefError(ref);
+      return `Nothing on this page matches ${target.selector ? `"${target.selector}"` : 'that spot'}. Take a snapshot and use a ref from it.`;
+    }
+
+    if (action === 'upload') return this.upload(agentId, contents, target, typeof params.path === 'string' ? params.path : text);
+    if (action === 'hover') {
+      await this.mouse(contents, 'mouseMoved', place);
+      return after('Moved the pointer there.');
+    }
+    if (action === 'type') {
+      if (place.kind === 'select') {
+        const choice = await inPage(contents, chooseOption, target, text);
+        return 'picked' in choice ? after(`Chose "${choice.picked}".`) : `There is no "${text}" to choose. The choices are: ${choice.options.join(', ')}.`;
+      }
+      if (place.kind !== 'text') return `That is a ${place.tag}, not something to type into. Take a snapshot and pick a textbox.`;
+      if (place.clear) await this.click(contents, place);
+      await inPage(contents, focusForTyping, target);
+      // Over what is there: the old text is selected, so an empty string clears the field.
+      if (text) await contents.debugger.sendCommand('Input.insertText', { text });
+      else await this.pressKey(contents, 'Delete');
+      if (params.submit === true) {
+        await this.pressKey(contents, 'Enter');
+        return after('Typed it and pressed Enter.');
+      }
+      return after('Typed it.');
+    }
+
+    if (place.kind === 'select') return 'That is a list of choices. Use type with the text of the one to choose.';
+    if (place.kind === 'file') return 'That opens a file picker. Use upload with the path of a file in your box.';
+    if (place.clear) await this.click(contents, place);
+    else await inPage(contents, clickDirectly, target);
+    return after('Clicked.');
+  }
+
+  /**
+   * Real input events, through the browser's own protocol.
+   *
+   * A click made by script is marked as one, and pages that matter check; text set on a field skips
+   * everything the page does while somebody types. These are the events a hand would cause, and they
+   * need neither the window in front nor the page in view.
+   */
+  private async mouse(contents: Electron.WebContents, type: 'mouseMoved' | 'mousePressed' | 'mouseReleased', at: { x: number; y: number }, held = false) {
+    if (!contents.debugger.isAttached()) contents.debugger.attach('1.3');
+    await contents.debugger.sendCommand('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: type === 'mouseMoved' ? 'none' : 'left', buttons: held ? 1 : 0, clickCount: type === 'mouseMoved' ? 0 : 1 });
+  }
+
+  private async click(contents: Electron.WebContents, at: { x: number; y: number }) {
+    await this.mouse(contents, 'mouseMoved', at);
+    await this.mouse(contents, 'mousePressed', at, true);
+    await this.mouse(contents, 'mouseReleased', at);
+  }
+
+  /** One key or a combination, "Control+A". */
+  private async pressKey(contents: Electron.WebContents, combo: string) {
+    if (!contents.debugger.isAttached()) contents.debugger.attach('1.3');
+    const parts = combo.length > 1 ? combo.split('+').map((p) => p.trim()) : [combo];
+    const name = (parts.pop() ?? '').toLowerCase();
+    const modifiers = parts.reduce((all, p) => all | (MODIFIERS[p.toLowerCase()] ?? 0), 0);
+    const known = KEYS[KEY_NAMES[name] ?? name];
+    if (!known && [...name].length !== 1) throw new Error(`there is no key called ${combo}`);
+    const key = known ?? { key: combo.length === 1 ? combo : name, code: /[a-z]/.test(name) ? `Key${name.toUpperCase()}` : '', vk: name.toUpperCase().charCodeAt(0), ...(modifiers & ~8 ? {} : { text: combo.length === 1 ? combo : name }) };
+    const event = { key: key.key, code: key.code, windowsVirtualKeyCode: key.vk, modifiers };
+    // Combinations the page never sees as text are editing commands, and Chromium wants those by name.
+    const commands = modifiers === 2 ? { a: ['selectAll'], c: ['copy'], x: ['cut'], z: ['undo'] }[name] : undefined;
+    await contents.debugger.sendCommand('Input.dispatchKeyEvent', { type: key.text && !(modifiers & 6) ? 'keyDown' : 'rawKeyDown', ...event, ...(key.text && !(modifiers & 6) ? { text: key.text } : {}), ...(commands ? { commands } : {}) });
+    await contents.debugger.sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
+  }
+
+  /** Gives a file from the bot's box to a page. Nothing outside the box: that would be a way to send any file out. */
+  private async upload(agentId: string, contents: Electron.WebContents, target: Target, path: string): Promise<string> {
+    const box = this.boxDirFor(agentId);
+    const file = resolve(box, path);
+    if (!file.startsWith(box + sep) || !existsSync(file) || !statSync(file).isFile()) return `There is no file ${path || '(no path given)'} in your box. Copy it there first.`;
+    if (!contents.debugger.isAttached()) contents.debugger.attach('1.3');
+    await inPage(contents, markForUpload, target, true);
+    try {
+      const { root } = (await contents.debugger.sendCommand('DOM.getDocument', { depth: 0 })) as { root: { nodeId: number } };
+      const { nodeId } = (await contents.debugger.sendCommand('DOM.querySelector', { nodeId: root.nodeId, selector: '[data-halo-upload]' })) as { nodeId: number };
+      if (!nodeId) return 'That is not a file field. Take a snapshot and pick the control listed as file.';
+      await contents.debugger.sendCommand('DOM.setFileInputFiles', { files: [file], nodeId });
+    } catch (error) {
+      return `The page did not take the file: ${String((error as Error).message ?? error)}`;
+    } finally {
+      await inPage(contents, markForUpload, target, false).catch(() => {});
+    }
+    await this.settle(agentId);
+    return `Gave the page ${basename(file)}. Check that it shows it.`;
+  }
+
+  // -------------------------------------------------------------- downloads
+
+  /** What a page gives the bot lands in its box. Left alone, Chromium asks the user where to save it. */
+  private wireDownloads(agentId: string, browserSession: Electron.Session) {
+    if (this.downloadsWired.has(agentId)) return;
+    this.downloadsWired.add(agentId);
+    browserSession.on('will-download', (_event, item) => {
+      const dir = join(this.boxDirFor(agentId), 'downloads');
+      mkdirSync(dir, { recursive: true });
+      const name = basename(item.getFilename()).replace(/[<>:"/\\|?*\p{Cc}]/gu, '_') || 'file';
+      let path = join(dir, name);
+      for (let n = 2; existsSync(path); n++) path = join(dir, `${basename(name, extname(name))} (${n})${extname(name)}`);
+      item.setSavePath(path);
+      item.once('done', (_done, state) => {
+        const size = Math.max(1, Math.round(item.getReceivedBytes() / 1024));
+        this.screens.get(agentId)?.downloads.push(state === 'completed' ? `downloads/${basename(path)} (${size} KB)` : `${name} did not download (${state})`);
+      });
+    });
+  }
+
+  private newDownloads(agentId: string): string {
+    const done = this.screens.get(agentId)?.downloads.splice(0) ?? [];
+    return done.length ? `\n[Downloaded into your box: ${done.join(', ')}]` : '';
+  }
+
+  // ----------------------------------------------------------------- search
+
+  /**
+   * Searches in a browser window nobody sees, in a session of its own: no bot's logins go along, and a
+   * search leaves no trace in any bot's browser.
+   */
+  async search(query: string): Promise<{ title: string; url: string; snippet: string }[] | 'blocked'> {
+    const view = this.searchView();
+    let blocked = false;
+    for (const engine of ['https://www.bing.com/search?q=', 'https://search.brave.com/search?q=']) {
+      await view.webContents.loadURL(engine + encodeURIComponent(query)).catch((error: unknown) => log('warn', 'search.load', { error: String(error) }));
+      for (let tries = 0; tries < 12; tries++) {
+        const found = await inPage(view.webContents, readResults).catch(() => ({ hits: [], blocked: false }));
+        if (found.hits.length) return found.hits;
+        if (found.blocked) {
+          blocked = true;
+          break;
         }
-        const setter = Object.getOwnPropertyDescriptor(el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, 'value');
-        el.focus();
-        if (setter && setter.set) { setter.set.call(el, ${JSON.stringify(text)}); }
-        else { el.textContent = ${JSON.stringify(text)}; }
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-        return 'typed into ' + (el.tagName || '');
-      })()`;
-      const result = (await wc.executeJavaScript(script, true)) as string;
-      if (result === 'NOT_FOUND') return `No element matched "${selector}". Call Browser read first to see what is on the page.`;
-      await this.settle(agentId);
-      return `${result} — now on ${wc.getURL()}`;
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      }
     }
+    return blocked ? 'blocked' : [];
+  }
 
-    return `Unknown browser action: ${action}`;
+  private searchView(): WebContentsView {
+    if (this.searcher) clearTimeout(this.searcher.idle);
+    const view =
+      this.searcher?.view ??
+      new WebContentsView({ webPreferences: { session: session.fromPartition('halo-search'), sandbox: true, contextIsolation: true, disableDialogs: true, backgroundThrottling: false } });
+    if (!this.searcher) {
+      view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      view.setBounds(OFFSCREEN);
+      this.window.contentView.addChildView(view);
+    }
+    this.searcher = { view, idle: setTimeout(() => this.closeSearch(), 3 * 60_000) };
+    return view;
+  }
+
+  private closeSearch() {
+    if (!this.searcher) return;
+    clearTimeout(this.searcher.idle);
+    this.window.contentView.removeChildView(this.searcher.view);
+    this.searcher.view.webContents.close();
+    this.searcher = null;
   }
 
   async screenshot(agentId: string): Promise<string> {
@@ -756,7 +782,7 @@ export class Computer implements ComputerPort {
         /* already gone */
       }
     }
-    this.snapshots.delete(agentId);
+    this.looked.delete(agentId);
     this.control.delete(agentId);
     if (this.visibleAgentId === agentId) this.visibleAgentId = null;
     if (this.previewAgentId === agentId) {
@@ -771,6 +797,7 @@ export class Computer implements ComputerPort {
   }
 
   dispose() {
+    this.closeSearch();
     for (const [, s] of this.screens) {
       this.window.contentView.removeChildView(s.view);
       s.view.webContents.close();

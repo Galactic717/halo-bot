@@ -52,6 +52,7 @@ export const CORE_TOOL_NAMES = [
   'WebSearch',
   'Browser',
   'UpdateMemory',
+  'TodoWrite',
 ] as const;
 
 export const FIND_TOOL: ToolSchema = {

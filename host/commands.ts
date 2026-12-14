@@ -81,6 +81,7 @@ export function scopeForbids(command: string, scope: CommandScope): boolean {
 export type ApprovalScope =
   | { kind: 'command'; text: string; exact: boolean }
   | { kind: 'folder'; path: string }
+  | { kind: 'host'; host: string }
   | { kind: 'tool'; tool: string }
   /** Nothing is remembered: this is asked every time. */
   | { kind: 'none' };
@@ -90,13 +91,19 @@ export type ApprovalScope =
  * file is in, or one tool of one plugin. A press that sends, buys or deletes is never remembered —
  * "Send" on one page says nothing about "Send" on the next.
  */
-export function approvalScope(request: { command?: string; path?: string; tool?: string; intent?: string }): ApprovalScope {
+export function approvalScope(request: { command?: string; path?: string; url?: string; tool?: string; intent?: string }): ApprovalScope {
   if (request.intent === 'commit') return { kind: 'none' };
   if (request.command) return { kind: 'command', ...commandScope(request.command) };
   if (request.path) {
     const folder = request.path.replace(/[\\/]+[^\\/]*$/, '');
     // The root of a drive is not a folder anybody meant to grant from a card about one file.
     return /[\\/][^\\/]/.test(folder) ? { kind: 'folder', path: folder } : { kind: 'none' };
+  }
+  if (request.url) {
+    // An address that carries data out is never waved through for next time; a machine on the user's
+    // own network is.
+    const host = request.intent === 'reach_private' && URL.canParse(request.url) ? new URL(request.url).host : '';
+    return host ? { kind: 'host', host } : { kind: 'none' };
   }
   return request.tool ? { kind: 'tool', tool: request.tool } : { kind: 'none' };
 }

@@ -2,6 +2,7 @@
 // Research). See NOTICE.
 import type { Settings } from './types.ts';
 import { omit } from './omit.ts';
+import { isPrivateHost } from './net.ts';
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
@@ -50,7 +51,7 @@ export interface ChatResult {
   text: string;
   toolCalls: { id: string; name: string; args: Record<string, unknown> }[];
   finishReason: string;
-  usage: { promptTokens: number; completionTokens: number; costUsd?: number };
+  usage: { promptTokens: number; completionTokens: number; costUsd?: number; cachedTokens?: number };
   /** The model that actually answered, when the server says — a router may have fallen back. */
   model?: string;
 }
@@ -82,13 +83,15 @@ export function classifyProviderError(error: unknown): FailureReason {
   const status = error instanceof ProviderError ? error.status : undefined;
   const text = String((error as Error)?.message ?? error).toLowerCase();
 
+  // First, because it arrives as a plain 400 and llama.cpp words it unlike everybody else:
+  // "request (130014 tokens) exceeds the available context size (114688 tokens)".
+  if (/context length|context_length|maximum context|context size|exceed_context|context window|too many tokens|(?:prompt|input) is too long|reduce the length/.test(text)) return 'context_overflow';
   if (status === 401 || status === 403 || /invalid api key|unauthor|forbidden|authentication/.test(text)) return 'provider_auth_or_access';
   if (status === 402 || /out of funds|quota|insufficient|billing|credit balance/.test(text)) return 'provider_quota_limit';
   if (status === 429 || /rate limit|too many requests/.test(text)) return 'provider_rate_limit';
   if ((status !== undefined && status >= 500) || /server error|overloaded|bad gateway|service unavailable/.test(text)) {
     return 'provider_server_error';
   }
-  if (/context length|context_length|maximum context|too many tokens|prompt is too long/.test(text)) return 'context_overflow';
   if (/no model|model not found|does not exist|unknown model/.test(text)) return 'model_unavailable';
   if (/no api key|missing|not configured/.test(text)) return 'missing_config';
   if (/econnreset|econnrefused|etimedout|epipe|fetch failed|socket hang up|network|stopped responding/.test(text)) return 'network';
@@ -180,12 +183,13 @@ function isTransient(error: unknown): boolean {
 export type ProviderKind = 'llamacpp' | 'ollama' | 'lmstudio' | 'openrouter' | 'openai';
 
 export function providerKind(baseUrl: string): ProviderKind {
-  const url = baseUrl.toLowerCase();
-  if (url.includes('openrouter.ai')) return 'openrouter';
-  if (/:11434(\/|$)/.test(url)) return 'ollama';
-  if (/:1234(\/|$)/.test(url)) return 'lmstudio';
-  if (/:8080(\/|$)/.test(url) || /\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/.test(url)) return 'llamacpp';
-  return 'openai';
+  const url = URL.parse(baseUrl.trim());
+  if (!url) return 'openai';
+  if (/(?:^|\.)openrouter\.ai$/.test(url.hostname)) return 'openrouter';
+  if (url.port === '11434') return 'ollama';
+  if (url.port === '1234') return 'lmstudio';
+  // Anything else on this machine or the local network is a llama.cpp until it turns out not to be.
+  return url.port === '8080' || isPrivateHost(url.hostname) ? 'llamacpp' : 'openai';
 }
 
 /** A server on this machine, where every token is free and the window is whatever the user loaded. */
@@ -267,6 +271,8 @@ export async function chat(
   tools: ToolSchema[],
   onDelta: (chunk: string) => void,
   signal?: AbortSignal,
+  /** The model's reasoning as it streams, for a live line in the window. Never stored, never replayed. */
+  onThinking: (chunk: string) => void = () => {},
 ): Promise<ChatResult> {
   let lastError: unknown;
   /*
@@ -290,6 +296,7 @@ export async function chat(
           onDelta(chunk);
         },
         signal,
+        onThinking,
       );
       if (result.toolCalls.length === 0 && tools.length > 0) {
         const parsed = parseContentToolCalls(result.text, tools.map((t) => t.name));
@@ -320,10 +327,43 @@ export async function chat(
         continue;
       }
       if (!isTransient(error) || attempt === RETRY_DELAYS_MS.length) throw error;
-      await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
+      await pause(RETRY_DELAYS_MS[attempt]!, signal);
+      if (signal?.aborted) throw error;
     }
   }
   throw lastError;
+}
+
+/** Waits, or returns at once when Stop is pressed. */
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    }
+    signal?.addEventListener('abort', done, { once: true });
+    if (signal?.aborted) done();
+  });
+}
+
+/**
+ * Asks for reasoning or for none, in the words this server understands.
+ *
+ * A reasoning model thinks by default, and on a one-line chore that is the whole cost: Gemma 4 spent
+ * 400 tokens deciding that there was nothing to remember. Helper calls therefore never think. An
+ * unknown server is sent nothing: a field it does not know can be a 400.
+ */
+function reasoningFields(settings: Settings['provider'], mode: 'on' | 'off' | 'auto'): Record<string, unknown> {
+  if (mode === 'auto') return {};
+  const kind = providerKind(settings.baseUrl);
+  // gpt-oss cannot stop thinking; low is as little as it goes.
+  if (/gpt-oss/i.test(settings.model)) return isLocalKind(kind) || kind === 'openrouter' ? { reasoning_effort: mode === 'on' ? 'medium' : 'low' } : {};
+  if (kind === 'llamacpp') return { chat_template_kwargs: { enable_thinking: mode === 'on' } };
+  if (kind === 'ollama') return { reasoning_effort: mode === 'on' ? 'medium' : 'none' };
+  if (kind === 'openrouter') return { reasoning: { enabled: mode === 'on' } };
+  return {};
 }
 
 // --------------------------------------------------------- the content protocol
@@ -514,7 +554,8 @@ async function chatOnce(
   messages: ChatMessage[],
   tools: ToolSchema[],
   onDelta: (chunk: string) => void,
-  signal?: AbortSignal,
+  signal: AbortSignal | undefined,
+  onThinking: (chunk: string) => void,
 ): Promise<ChatResult> {
   const url = endpoint(settings, '/chat/completions');
   const kind = providerKind(settings.baseUrl);
@@ -522,6 +563,7 @@ async function chatOnce(
     model: settings.model,
     messages: wireMessages(messages),
     stream: true,
+    ...reasoningFields(settings, settings.thinking ?? 'auto'),
   };
   // Most OpenAI-compatible servers send a final usage chunk when asked; an older llama.cpp 400s on it.
   if (!quirksOf(settings).noStreamOptions) body.stream_options = { include_usage: true };
@@ -545,24 +587,26 @@ async function chatOnce(
     idleTimer = setTimeout(() => guard.abort(), CALL_TIMEOUT_MS);
   };
 
-  let res: Response;
   try {
-    res = await fetch(url, {
-      method: 'POST',
-      headers: requestHeaders(settings),
-      body: JSON.stringify(body),
-      signal: guard.signal,
-    });
+    const res = await fetch(url, { method: 'POST', headers: requestHeaders(settings), body: JSON.stringify(body), signal: guard.signal });
+    return await readStream(res, settings, touch, onDelta, onThinking);
   } catch (error) {
-    clearTimeout(idleTimer);
-    signal?.removeEventListener('abort', onAbort);
     if (guard.signal.aborted && !signal?.aborted) throw new ProviderError('the model server stopped responding');
     throw error;
-  }
-
-  if (!res.ok || !res.body) {
+  } finally {
     clearTimeout(idleTimer);
     signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+async function readStream(
+  res: Response,
+  settings: Settings['provider'],
+  touch: () => void,
+  onDelta: (chunk: string) => void,
+  onThinking: (chunk: string) => void,
+): Promise<ChatResult> {
+  if (!res.ok || !res.body) {
     const detail = await res.text().catch(() => '');
     throw new ProviderError(`${res.status} ${res.statusText}${detail ? ` — ${detail.slice(0, 400)}` : ''}`, res.status);
   }
@@ -579,11 +623,11 @@ async function chatOnce(
   let streamError: ProviderError | undefined;
   read: for (;;) {
     const { done, value } = await reader.read();
-    if (done) break;
     touch();
-    buffer += decoder.decode(value, { stream: true });
+    buffer += decoder.decode(value, { stream: !done });
     const lines = buffer.split('\n');
-    buffer = lines.pop() ?? '';
+    // The last line is kept until its end arrives; at the end of the stream there is nothing to wait for.
+    buffer = done ? '' : (lines.pop() ?? '');
     for (const line of lines) {
       const trimmed = line.trim();
       if (!trimmed.startsWith('data:')) continue;
@@ -600,6 +644,9 @@ async function chatOnce(
           ...(typeof json.usage.cost === 'number' ? { costUsd: json.usage.cost } : usage.costUsd !== undefined ? { costUsd: usage.costUsd } : {}),
         };
       }
+      // How much of the prompt the server already had. The number that says whether the prefix holds.
+      const cached = json.timings?.cache_n ?? json.usage?.prompt_tokens_details?.cached_tokens;
+      if (typeof cached === 'number') usage.cachedTokens = cached;
       // A mid-stream error: OpenRouter reports a provider failing after the 200 this way.
       if (json.error && !json.choices) {
         streamError = new ProviderError(String(json.error.message ?? JSON.stringify(json.error)), Number(json.error.code) || undefined);
@@ -613,8 +660,12 @@ async function chatOnce(
         text += delta.content;
         onDelta(delta.content);
       }
+      const thought = delta.reasoning_content ?? delta.reasoning;
+      if (typeof thought === 'string' && thought.length > 0) onThinking(thought);
       for (const tc of delta.tool_calls ?? []) {
-        const idx = tc.index ?? calls.size;
+        // Some servers leave the index out. A piece without one that brings no id of its own belongs to
+        // the call before it.
+        const idx = tc.index ?? (tc.id || calls.size === 0 ? calls.size : calls.size - 1);
         const cur = calls.get(idx) ?? { id: tc.id ?? `call_${idx}`, name: '', args: '' };
         if (tc.id) cur.id = tc.id;
         if (tc.function?.name) cur.name = tc.function.name;
@@ -622,10 +673,9 @@ async function chatOnce(
         calls.set(idx, cur);
       }
     }
+    if (done) break;
   }
 
-  clearTimeout(idleTimer);
-  signal?.removeEventListener('abort', onAbort);
   if (streamError) {
     await reader.cancel().catch(() => {});
     throw streamError;
@@ -657,7 +707,7 @@ export async function complete(settings: Settings['provider'], messages: ChatMes
     const res = await fetch(url, {
       method: 'POST',
       headers: requestHeaders(settings),
-      body: JSON.stringify({ model: settings.model, messages: wireMessages(messages), stream: false }),
+      body: JSON.stringify({ model: settings.model, messages: wireMessages(messages), stream: false, ...reasoningFields(settings, 'off') }),
       signal: guard.signal,
     });
     if (!res.ok) throw new ProviderError(`${res.status} ${res.statusText}`, res.status);
@@ -678,48 +728,104 @@ export interface ServerInfo {
   contextWindow?: number;
   /** Whether its chat template can render tool calls; false means the content protocol is the only way. */
   nativeTools?: boolean;
+  /** Whether the loaded model can look at pictures. */
+  vision?: boolean;
+}
+
+async function getJson(url: string, settings: Settings['provider']): Promise<Record<string, unknown> | undefined> {
+  const res = await fetch(url, { headers: requestHeaders(settings), signal: AbortSignal.timeout(3000) });
+  return res.ok ? ((await res.json()) as Record<string, unknown>) : undefined;
 }
 
 /**
- * What Setup can learn about a server beyond its model list. llama.cpp is the one that says the
- * things that decide whether a bot can act at all: the window it was started with, and whether the
- * chat template it loaded (--jinja) understands tools.
+ * What a server says about itself beyond its model list: the window it was started with, whether its
+ * chat template understands tools, whether it can see. Each one says it somewhere else.
  */
 export async function serverInfo(settings: Settings['provider']): Promise<ServerInfo> {
   const kind = providerKind(settings.baseUrl);
-  if (kind !== 'llamacpp') return { kind };
   try {
     const root = endpoint(settings, '').replace(/\/v1$/, '');
-    const res = await fetch(`${root}/props`, { signal: AbortSignal.timeout(3000) });
-    if (!res.ok) return { kind };
-    const json = (await res.json()) as {
-      default_generation_settings?: { n_ctx?: number };
-      n_ctx?: number;
-      chat_template_caps?: { supports_tool_calls?: unknown };
-    };
-    const n = Number(json.default_generation_settings?.n_ctx ?? json.n_ctx);
-    const caps = json.chat_template_caps;
-    return {
-      kind,
-      ...(n > 0 ? { contextWindow: n } : {}),
-      ...(caps && typeof caps.supports_tool_calls === 'boolean' ? { nativeTools: caps.supports_tool_calls } : {}),
-    };
+    if (kind === 'llamacpp') {
+      const json = (await getJson(`${root}/props`, settings)) as
+        | { default_generation_settings?: { n_ctx?: number }; n_ctx?: number; chat_template_caps?: { supports_tool_calls?: unknown }; modalities?: { vision?: unknown } }
+        | undefined;
+      if (!json) return { kind };
+      const n = Number(json.default_generation_settings?.n_ctx ?? json.n_ctx);
+      const caps = json.chat_template_caps;
+      return {
+        kind,
+        ...(n > 0 ? { contextWindow: n } : {}),
+        ...(typeof caps?.supports_tool_calls === 'boolean' ? { nativeTools: caps.supports_tool_calls } : {}),
+        ...(typeof json.modalities?.vision === 'boolean' ? { vision: json.modalities.vision } : {}),
+      };
+    }
+    if (kind === 'ollama') {
+      const json = (await getJson(`${root}/api/ps`, settings)) as { models?: { name?: string; context_length?: number }[] } | undefined;
+      const n = Number(json?.models?.find((m) => m.name === settings.model)?.context_length);
+      return { kind, ...(n > 0 ? { contextWindow: n } : {}) };
+    }
+    if (kind === 'lmstudio') {
+      const json = (await getJson(`${root}/api/v0/models`, settings)) as { data?: { id?: string; type?: string; loaded_context_length?: number }[] } | undefined;
+      const model = json?.data?.find((m) => m.id === settings.model);
+      const n = Number(model?.loaded_context_length);
+      return { kind, ...(n > 0 ? { contextWindow: n } : {}), ...(model?.type ? { vision: model.type === 'vlm' } : {}) };
+    }
+    if (kind === 'openrouter') {
+      const json = (await getJson(`${endpoint(settings, '')}/models`, settings)) as
+        | { data?: { id?: string; context_length?: number; architecture?: { input_modalities?: string[] } }[] }
+        | undefined;
+      const model = json?.data?.find((m) => m.id === settings.model);
+      const n = Number(model?.context_length);
+      const sees = model?.architecture?.input_modalities;
+      return { kind, ...(n > 0 ? { contextWindow: n } : {}), ...(sees ? { vision: sees.includes('image') } : {}) };
+    }
   } catch {
-    return { kind };
+    /* a server that will not say is treated as one that did not say */
   }
+  return { kind };
+}
+
+const INFO_TTL_MS = 5 * 60_000;
+const infoCache = new Map<string, { at: number; info: Promise<ServerInfo> }>();
+
+/** `serverInfo`, asked at most every few minutes per server and model. */
+export function knownServerInfo(settings: Settings['provider']): Promise<ServerInfo> {
+  const key = quirkKey(settings);
+  const hit = infoCache.get(key);
+  if (hit && Date.now() - hit.at < INFO_TTL_MS) return hit.info;
+  const info = serverInfo(settings);
+  const entry = { at: Date.now(), info };
+  infoCache.set(key, entry);
+  // A server that was still loading said nothing; ask again soon rather than in five minutes.
+  void info.then((i) => {
+    if (!i.contextWindow) entry.at -= INFO_TTL_MS - 15_000;
+  });
+  return info;
+}
+
+/** Forgets what a server said, after it was restarted with other flags or refused a length it claimed to hold. */
+export function forgetServerInfo() {
+  infoCache.clear();
 }
 
 /** The parts of an OpenAI-compatible stream chunk Halo reads. Servers add more, and none of it is trusted. */
 interface StreamDelta {
   content?: unknown;
+  /** llama.cpp, LM Studio and DeepSeek call it reasoning_content; OpenRouter and Ollama reasoning. */
+  reasoning_content?: unknown;
+  reasoning?: unknown;
   tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[];
 }
 interface StreamChunk {
   model?: unknown;
-  usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: unknown };
+  usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: unknown; prompt_tokens_details?: { cached_tokens?: number } };
+  timings?: { cache_n?: number };
   error?: { message?: unknown; code?: unknown };
   choices?: { finish_reason?: string | null; delta?: StreamDelta; message?: StreamDelta }[];
 }
+
+/** Asking what models there are is done while somebody looks at a spinner. */
+const LIST_TIMEOUT_MS = 8000;
 
 export interface ModelInfo {
   id: string;
@@ -738,7 +844,7 @@ export async function listModelsDetailed(settings: Settings['provider']): Promis
   if (/:11434(\/|$)/.test(base) || base.includes('11434')) {
     const root = base.replace(/\/v1$/, '');
     try {
-      const res = await fetch(`${root}/api/tags`);
+      const res = await fetch(`${root}/api/tags`, { signal: AbortSignal.timeout(LIST_TIMEOUT_MS) });
       if (res.ok) {
         const json = (await res.json()) as {
           models?: { name: string; size?: number; details?: { parameter_size?: string }; capabilities?: string[] }[];
@@ -774,7 +880,7 @@ export function rankModels(models: ModelInfo[], memoryBytes: number): ModelInfo[
 
 export async function listModels(settings: Settings['provider']): Promise<string[]> {
   const url = endpoint(settings, '/models');
-  const res = await fetch(url, { headers: requestHeaders(settings) });
+  const res = await fetch(url, { headers: requestHeaders(settings), signal: AbortSignal.timeout(LIST_TIMEOUT_MS) });
   if (!res.ok) throw new ProviderError(`${res.status} ${res.statusText}`, res.status);
   const json = (await res.json()) as { data?: { id?: unknown }[] };
   return (json.data ?? []).map((m) => m.id).filter((id): id is string => typeof id === 'string' && id.length > 0);

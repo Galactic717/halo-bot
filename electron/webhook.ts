@@ -23,7 +23,10 @@ export interface WebhookServer {
   close(): void;
 }
 
-export function startWebhookServer(fire: (token: string) => boolean): Promise<WebhookServer> {
+/** What a caller may hand the routine along with the call. */
+const MAX_BODY = 16_000;
+
+export function startWebhookServer(fire: (token: string, body: string) => boolean): Promise<WebhookServer> {
   return new Promise((resolve) => {
     let server: Server | undefined;
 
@@ -35,11 +38,18 @@ export function startWebhookServer(fire: (token: string) => boolean): Promise<We
       });
 
     const listen = (port: number, onFail: () => void) => {
-      server = createServer((req, res) => {
+      server = createServer(async (req, res) => {
         const token = /^\/hook\/([A-Za-z0-9]{8,64})\/?$/.exec((req.url ?? '').split('?')[0] ?? '')?.[1];
-        // Reading the body and throwing it away keeps a client from seeing a broken pipe on POST.
-        req.resume();
-        if (!token || !fire(token)) {
+        // POST only, and not from a page: any website can make the browser GET a local address, or POST to
+        // it, but then the browser says where the request came from.
+        if (req.method !== 'POST' || req.headers.origin || req.headers['sec-fetch-site']) {
+          req.resume();
+          res.writeHead(405, { 'content-type': 'text/plain', allow: 'POST' }).end('POST to this address to start the routine\n');
+          return;
+        }
+        let body = '';
+        for await (const chunk of req) if (body.length < MAX_BODY) body += String(chunk);
+        if (!token || !fire(token, body.slice(0, MAX_BODY))) {
           res.writeHead(404, { 'content-type': 'text/plain' });
           res.end('no such hook\n');
           return;

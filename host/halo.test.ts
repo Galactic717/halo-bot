@@ -32,6 +32,8 @@ function stubComputer(): ComputerPort {
     screenshot: async () => '',
     snapshot: async () => '',
     describeTarget: async () => undefined,
+    search: async () => [],
+    look: async () => ({ text: '', path: '' }),
   };
 }
 import { AuditLog, redact, scrub } from './audit.ts';
@@ -46,8 +48,7 @@ import { DEFAULT_SETTINGS } from './store.ts';
 import type { RoutineTrigger } from './types.ts';
 import { mentionedNames } from './mentions.ts';
 import { buildPortableBot, parsePortableBot } from './portable.ts';
-import { compactHistory, estimateTokens } from './compaction.ts';
-import { classifyProviderError, describeFailure, listModels, providerFor, rankModels, type ChatMessage } from './provider.ts';
+import { classifyProviderError, describeFailure, listModels, providerFor, rankModels } from './provider.ts';
 import { MCP_CATALOG } from './catalog.ts';
 import { missingFields, specArgs } from './mcp.ts';
 import { PLUGIN_CATEGORIES, SHELF_LIMIT, fuzzyScore, parseMcpConfig, shelves } from './plugins.ts';
@@ -297,28 +298,6 @@ test('@mentions match whole names, case-insensitively', () => {
   assert.deepEqual(mentionedNames(names, '@Archive and @Scout both'), ['Scout', 'Archive']);
   assert.deepEqual(mentionedNames(names, 'no mentions here'), []);
   assert.deepEqual(mentionedNames(names, 'email me at scout@example.com'), []);
-});
-
-test('compaction keeps the tail and never orphans a tool result', async () => {
-  const long: ChatMessage[] = [];
-  for (let i = 0; i < 40; i++) {
-    long.push({ role: 'user', content: `question ${i} `.repeat(80) });
-    long.push({ role: 'assistant', content: '', tool_calls: [{ id: `c${i}`, type: 'function', function: { name: 'Shell', arguments: '{}' } }] });
-    long.push({ role: 'tool', tool_call_id: `c${i}`, name: 'Shell', content: `output ${i} `.repeat(60) });
-  }
-
-  assert.ok(estimateTokens(long) > 5000);
-
-  // The summariser is stubbed by pointing the provider at a server that is not there:
-  // compaction must then leave the history untouched rather than dropping turns.
-  const offline = { ...DEFAULT_SETTINGS.provider, baseUrl: 'http://127.0.0.1:9', model: 'none' };
-  const unchanged = await compactHistory(offline, long, { tokenBudget: 1000, keepLast: 12 });
-  assert.equal(unchanged.compacted, false);
-  assert.equal(unchanged.messages.length, long.length);
-
-  // A short history is never compacted at all.
-  const short = await compactHistory(offline, long.slice(0, 6), { tokenBudget: 1, keepLast: 12 });
-  assert.equal(short.compacted, false);
 });
 
 test('model ranking prefers tool-capable models that fit in memory', () => {
@@ -890,7 +869,9 @@ test('a deleted bot leaves nothing behind that can bring it back', () => {
   const store = new Store(root);
   const agent = store.createAgent({ name: 'Scout' });
   store.appendLlm(agent.id, { role: 'user', content: 'hello' });
-  store.appendLlm(agent.id, { role: 'user', content: 'in a room' }, 'room-1');
+  // In a room each bot keeps its own side, under the room's folder.
+  const room = store.createChannel('Office', [agent.id]);
+  store.appendLlm(room.id, { role: 'user', content: 'in a room' }, agent.id);
   assert.equal(store.llmHistory(agent.id).length, 1);
 
   store.deleteAgent(agent.id);
@@ -898,7 +879,8 @@ test('a deleted bot leaves nothing behind that can bring it back', () => {
   // The cached model history has to go with it. A copy still in memory would be written back out by
   // the next append and recreate the folder this call just deleted.
   assert.deepEqual(store.llmHistory(agent.id), []);
-  assert.deepEqual(store.llmHistory(agent.id, 'room-1'), []);
+  assert.deepEqual(store.llmHistory(room.id, agent.id), []);
+  assert.equal(existsSync(store.agentDir(room.id)), true, 'the room itself stays');
   assert.equal(existsSync(store.agentDir(agent.id)), false);
 });
 

@@ -201,7 +201,7 @@ export class Scheduler {
       // A routine that reports the same thing every hour is noise; with continuity on it can see
       // what it last said and stay quiet when nothing has moved.
       const prompt = routine.continuity && routine.lastOutput
-        ? `${routine.prompt}\n\n[What you reported last time]\n${routine.lastOutput}\n\nIf nothing has changed since then, end the turn silently instead of repeating yourself.`
+        ? `${routine.prompt}\n\n[What you reported last time]\n${routine.lastOutput}\n\nIf nothing has changed since then, answer with exactly: nothing new`
         : routine.prompt;
       this.runner.submitSystemTurn(routine.agentId, prompt, `Routine "${routine.name}"`, 'routine', (ok, note) =>
         this.finishRun(routine.id, now, ok, note),
