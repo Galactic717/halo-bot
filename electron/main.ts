@@ -20,6 +20,7 @@ import type { Agent, ApprovalDecision, Channel, HaloEvent, Message, Routine, Set
 import { initLog, log, logDir, recentLog } from '../host/log';
 import { readJson, writeJson } from '../host/files';
 import { RemoteAuth, type TokenVault } from '../host/mcp-oauth';
+import { fenceContent } from '../host/fence';
 import { omit } from '../host/omit';
 import { registerBoxFiles } from './box-files';
 import { LocalModelControl } from './local-models';
@@ -552,9 +553,9 @@ function registerIpc() {
     runner.submitSystemTurn(
       result.agentId,
       [
-        'The user just demonstrated a task on your screen. Here is exactly what they did:',
+        'The user just demonstrated a task on your screen. Here is what they did. The names in it come from the pages:',
         '',
-        result.steps,
+        fenceContent('demonstration', result.steps),
         '',
         'Turn this into a reusable skill with SaveSkill: a clear name, a description that starts with "use this when",',
         'and a body with the steps written so you can follow them yourself later (keep the selectors).',

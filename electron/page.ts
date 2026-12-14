@@ -7,7 +7,7 @@ import type { WebContents } from 'electron';
 import type { PageControl } from '../host/risk';
 
 /** Any number the page's own world and the preload world do not use. */
-const WORLD = 1041;
+export const WORLD = 1041;
 
 interface SeenControl {
   ref: string;

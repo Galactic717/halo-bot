@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { app, BaseWindow, WebContentsView, session, type Rectangle } from 'electron';
 import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, extname, join, resolve, sep } from 'node:path';
@@ -114,7 +115,7 @@ export class Computer implements ComputerPort {
   private previewBounds: Rectangle | null = null;
   private suspended = false;
   private resumeState: { kind: 'full' | 'preview'; agentId: string; bounds: Rectangle } | null = null;
-  private teaching: { agentId: string; startedAt: number; events: TeachEvent[]; timer: NodeJS.Timeout } | null = null;
+  private teaching: { agentId: string; tag: string; startedAt: number; events: TeachEvent[]; timer: NodeJS.Timeout } | null = null;
   /** Who is driving each bot's browser. Absent means the bot has it, which is the normal case. */
   private control = new Map<string, ControlState>();
   /** Bots whose page has been looked at since it last changed, and so whose refs still mean something. */
@@ -178,7 +179,7 @@ export class Computer implements ComputerPort {
     };
     view.webContents.on('did-navigate', pageChanged);
     view.webContents.on('dom-ready', () => {
-      if (this.teaching?.agentId === agentId) void injectRecorder(view.webContents);
+      if (this.teaching?.agentId === agentId) void injectRecorder(view.webContents, this.teaching.tag);
     });
     // The recorder streams each step out as a console line, so nothing is lost to a navigation.
     view.webContents.on('console-message', (...args: unknown[]) => {
@@ -189,7 +190,7 @@ export class Computer implements ComputerPort {
           : typeof (args[0] as { message?: string })?.message === 'string'
             ? ((args[0] as { message?: string }).message as string)
             : '';
-      const event = parseRecordedLine(text);
+      const event = parseRecordedLine(text, this.teaching.tag);
       if (event) this.teaching.events.push(event);
     });
     // A navigation destroys the page's recorder, so its events are collected first.
@@ -525,11 +526,12 @@ export class Computer implements ComputerPort {
     await this.stopTeaching();
     await this.ensure(agentId);
     const wc = this.screen(agentId).view.webContents;
-    await injectRecorder(wc);
+    const tag = `halo-${randomUUID()}:`;
+    await injectRecorder(wc, tag);
     const timer = setInterval(() => {
       void this.drainTeaching(wc);
     }, 1500);
-    this.teaching = { agentId, startedAt: Date.now(), events: [], timer };
+    this.teaching = { agentId, tag, startedAt: Date.now(), events: [], timer };
     this.emit({ type: 'teaching', agentId, recording: true, seconds: 0, steps: 0 });
   }
 
