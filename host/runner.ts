@@ -76,6 +76,8 @@ interface Turn {
   onlyLook: boolean;
   /** Something was done that cannot be seen in the box: a button pressed, a file written to the computer. */
   acted: boolean;
+  /** Something was refused, or waits for the user's answer. What is left undone is so because of them. */
+  heldUp: boolean;
   /** It has written down a plan for this job. */
   planned: boolean;
   /** What listings and commands printed, and what calls were about: which files it saw and which it opened. */
@@ -505,6 +507,7 @@ export class Runner implements RunnerPort {
       boxDrafted: '',
       onlyLook: false,
       acted: false,
+      heldUp: false,
       planned: false,
       shown: '',
       used: '',
@@ -804,6 +807,8 @@ export class Runner implements RunnerPort {
    * is on the disk: it will say it wrote a report without noticing that the report says 0.
    */
   private askToCheck(turn: Turn, answer: string): boolean {
+    // Told no and then asked whether everything is done, a bot tries to get there another way.
+    if (turn.heldUp) return false;
     const box = this.store.boxDir(turn.agent.id);
     const unopened = neverOpened(box, turn.shown, turn.used);
     if (!turn.acted && unopened.length === 0 && turn.request.trim().length <= SHORT_REQUEST && boxState(box) === turn.boxBefore) return false;
@@ -1158,6 +1163,7 @@ export class Runner implements RunnerPort {
     const who = { agentId: turn.agent.id, kind: turn.kind, ...(turn.channelId ? { channelId: turn.channelId } : {}) };
     const gate = await this.gate(who, tool ?? { surface: 'plugin', schema: { name: call.name } }, call.args, turn.abort.signal, (note) => attach({ result: note }));
     if (!gate.allowed) {
+      turn.heldUp = true;
       attach({ status: 'denied', endedAt: Date.now(), error: gate.error });
       return { output: gate.output };
     }

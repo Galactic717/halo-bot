@@ -680,3 +680,17 @@ test('a plan left open is named when the answer is gone over, and ticking it off
   assert.deepEqual([bot.told(), bot.store.todos(bot.agent.id).map((t) => t.status)], [['Written to a.txt.'], ['completed']]);
   bot.close();
 });
+
+test('a no is not gone over: what it left undone stays undone', async () => {
+  const bot = await botOn(
+    [
+      { calls: [{ name: 'Write', args: { path: 'a.txt', content: '1' } }, { name: 'CopyFromBox', args: { box_path: 'a.txt', destination: 'C:\\halo-no-such-folder\\a.txt' } }] },
+      { text: 'I could not save it there: you said no.' },
+      { calls: [{ name: 'ExternalShell', args: { command: 'Set-Content C:\\halo-no-such-folder\\a.txt 1', cwd: 'C:\\', reason: 'x' } }] },
+    ],
+    { answer: 'no', settings: { provider: { profile: 'compact' } } },
+  );
+  await bot.say('Save 1 to C:\\halo-no-such-folder\\a.txt on my computer.');
+  assert.deepEqual([bot.told(), bot.approvals().length, bot.model.checks.length], [['I could not save it there: you said no.'], 1, 0]);
+  bot.close();
+});
