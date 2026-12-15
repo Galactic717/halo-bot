@@ -31,11 +31,17 @@ The boundaries this project claims, which are the ones worth attacking:
 | A box command that cannot be confined is refused, never run with the user's rights | `host/tools/core.ts` `runShell`, `host/box.ts` `confinementProblem` |
 | Anything from outside is fenced and cannot forge the marker | `host/fence.ts`, `core/Fence.kt` |
 | Every gated action is recorded before it runs | `host/audit.ts`, `host/runner.ts` `gate` |
-| A row changed, removed or inserted in the trail afterwards is detected | `host/audit.ts` `verify` |
+| A row changed, removed, inserted or cut off the end of the trail afterwards is detected | `host/audit.ts` `verify` |
 | A `ref` resolves against the page Halo actually looked at | `electron/computer.ts`, `platform/Computer.kt` |
 | A bot cannot reach another bot's browser session | `electron/computer.ts` `partitionFor` |
 | Deny beats allow, and a broken rule refuses rather than opens | `host/policy.ts`, `host/expression.ts` |
-| Secrets are sealed before they reach disk and masked before they reach the trail | `host/store.ts`, `host/audit.ts` |
+| Secrets, plugin sign-ins and the Telegram token are sealed before they reach disk and masked before they reach the trail | `host/store.ts`, `electron/main.ts` `tokenVault`, `host/audit.ts` |
+| Halo's own window never loads another page, and a call from anywhere but that page is refused | `electron/window-guard.ts` |
+| A press that sends, buys, deletes or signs, and a file handed to a website, stop for the user whatever the model calls them | `host/risk.ts`, `host/policy.ts`, `Runner.describeAction` |
+| A page on the web cannot lead a bot's browser or a fetch to an address on the user's own network, nor load anything from there in a frame, a picture or a request | `electron/computer.ts`, `host/net.ts`; `npm run verify:browser` |
+| A number, a code, an e-mail or three words in a row out of a bot's files, commands or memory do not leave in an address the bot put together, or in text it types into a page, before the user says yes | `host/leaks.ts`, `Runner.describeAction` |
+| A remembered "Always" covers what the card said and nothing after it on the same line | `host/commands.ts`, `host/shelltext.ts` |
+| Only the paired private chat is answered on Telegram | `host/telegram.ts` |
 | A shell sees an allow-list, not this process's environment | `host/tools/core.ts` `shellEnvironment` |
 
 A bypass of any row above is a vulnerability. `npm run verify` asserts several of them; a report that
@@ -63,6 +69,8 @@ The `master` branch. This is alpha software; there are no maintained release bra
 - `npm run verify` drives the real runtime against a scripted model and asserts the floor holds with
   every switch in the app turned the wrong way. Start there; it is the shortest path to the parts
   that matter.
+- `host/gate.test.ts` and `host/permissions.test.ts` hold every way round the gate found so far. A new one is
+  best reported as a failing test beside them.
 - The approval gate is one function, `Runner.gate`. Every path to a tool goes through it, including
   background workers. If you find a second path, that is a finding.
 - The Windows box is an AppContainer per bot plus a job object and a private desktop, built by
@@ -76,8 +84,14 @@ The `master` branch. This is alpha software; there are no maintained release bra
 Stated so nobody has to discover them:
 
 - **The browser is not in the box.** A bot's browser can reach any site; it is gated by the approval
-  rules and Smart review, and its cookie jar is per bot, but a page it is allowed to open can carry
-  what the bot read. The shell being offline closes one exfiltration path, not all of them.
+  rules and Smart review, and its cookie jar is per bot.
+- **What leaves is recognised by its pieces, not its meaning.** A code from a file in an address stops for
+  the user. The same code spelled out in words, cut into bits or told in other words does not. The check
+  raises the price of a leak; keeping a bot away from what it does not need is what prevents one.
+- **Which button commits is read off its name.** A button called "Go" that buys something is not caught;
+  the lists are in English, Ukrainian and Russian (`host/risk.ts`).
+- **What a hosted plugin is sent leaves this computer,** and so does everything said over Telegram,
+  which is not end to end encrypted for bots.
 - **Smart review is a model.** It sees rule-passing actions and can refuse them, but it is
   probabilistic and can itself be argued with. It is a layer, not the boundary.
 - **The hardline floor is a pattern list.** It stops the obvious disasters with every switch turned
@@ -85,7 +99,7 @@ Stated so nobody has to discover them:
   is the boundary for a bot's own shell.
 - **`ExternalShell` runs with the user's rights** once they approve it. That is its job.
 - **The trail is tamper-evident, not tamper-proof.** A process with the user's rights can rewrite
-  it and recompute every hash; a bot's container cannot reach it at all.
+  it, recompute every hash and the note of the newest one; a bot's container cannot reach it at all.
 - **A call written in a reply's text is a call.** For small models and servers without tool
   support, Halo parses tool calls out of the model's text (`host/provider.ts`,
   `parseContentToolCalls`). Only names of real tools count, and every one goes through the same gate,
