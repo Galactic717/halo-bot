@@ -1,4 +1,4 @@
-# The same four commands the README tells a person to run, on every push.
+# What the README tells a person to run, on every push.
 #
 # The desktop job runs on Windows because that is the platform the product targets: the box helper,
 # the integrity labelling and half the policy floor are Windows-specific, and a green Linux run would
@@ -35,6 +35,10 @@ jobs:
         run: npm test
       - name: End to end, against a scripted model
         run: npm run verify
+      - name: Electron
+        run: npx install-electron --no
+      - name: The bots' browser, against awkward pages
+        run: npm run verify:browser
       - name: Build
         run: npm run build
 
