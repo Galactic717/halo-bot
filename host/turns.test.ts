@@ -668,3 +668,15 @@ test('a request for something to be done is told from a question', () => {
   for (const work of ['Sort names.txt', 'Look at the page and save the price to a.txt', 'Could you rename the notes?', 'Запиши число у team.txt', 'Дві справи: прибери порожні рядки й порахуй', 'Переведи файл на украинский']) assert.equal(asksForWork(work), true, work);
   for (const question of ['What happened to order 7391, when, and why?', 'Read supplier.md and tell me who they are', 'When did the build last change?', 'Що сталося із замовленням і чому?', 'Він став дорожчим?']) assert.equal(asksForWork(question), false, question);
 });
+
+test('a plan left open is named when the answer is gone over, and ticking it off changes no answer', async () => {
+  const plan = (status: string) => ({ name: 'TodoWrite', args: { todos: [{ content: 'Write the file', status }] } });
+  const bot = await botOn(
+    [{ calls: [plan('pending'), { name: 'Write', args: { path: 'a.txt', content: '1' } }] }, { text: 'Written to a.txt.' }, { onCheck: true, calls: [plan('completed')] }, { text: 'ok' }],
+    { settings: { provider: { profile: 'compact' } } },
+  );
+  await bot.say('Write 1 to a.txt.');
+  assert.match(lastOf(bot.model.checks[0]), /still open: Write the file\./);
+  assert.deepEqual([bot.told(), bot.store.todos(bot.agent.id).map((t) => t.status)], [['Written to a.txt.'], ['completed']]);
+  bot.close();
+});

@@ -521,6 +521,14 @@ function realPath(path: string): string {
   }
 }
 
+/** Why a surface that asks does, in the words on the card. */
+const WHY: Partial<Record<ApprovalRequest['surface'], string>> = {
+  external_shell: 'It runs on your computer with your rights, not in its box.',
+  external_read: 'It reads from your computer, not from its box.',
+  file_write: 'It writes onto your computer, not into its box.',
+  automation: 'It changes or starts something that runs outside Halo.',
+};
+
 /** Effects that stop for the user on an otherwise open surface, and why, in the words on the card. */
 const STOPS: Partial<Record<Intent, string>> = {
   commit: 'This is the step that sends, buys, deletes or signs.',
@@ -610,7 +618,7 @@ export function decideDetailed(
       ? { decision: 'allow', source: 'base', matched: null, reason: 'The plugin only looks something up.' }
       : { decision: 'ask', source: 'base', matched: null, reason: 'This plugin changes something in a service you connected.' };
   }
-  return { decision: BASE[surface], source: 'base', matched: null, reason: 'The default for this kind of action.' };
+  return { decision: BASE[surface], source: 'base', matched: null, reason: WHY[surface] ?? 'The default for this kind of action.' };
 }
 
 export function decide(

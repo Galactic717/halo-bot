@@ -83,7 +83,7 @@ export function when(at: number): string {
   if (days === 0) return clock(at);
   if (days === 1) return `tomorrow ${clock(at)}`;
   if (days === -1) return `yesterday ${clock(at)}`;
-  return Math.abs(days) < 7 ? `${new Date(at).toLocaleDateString([], { weekday: 'short' })} ${clock(at)}` : new Date(at).toLocaleDateString();
+  return Math.abs(days) < 7 ? `${new Date(at).toLocaleDateString('en-GB', { weekday: 'short' })} ${clock(at)}` : new Date(at).toLocaleDateString();
 }
 
 /** A text box that saves when you are done with it, not on every key: half an address is not an address. */
