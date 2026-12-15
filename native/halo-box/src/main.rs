@@ -665,7 +665,7 @@ fn box_location(box_dir: &str, cwd: &str) -> String {
 /// binary. UTF-8 here still carries a BOM — 5.1 has no way to write without one from these cmdlets.
 /// The culture is invariant because what a box writes is data: on a Ukrainian Windows 9.5 went into a
 /// CSV as "9,5". The bot talks to the user through SendMessage, not through PowerShell's formatting.
-const UTF8: &str = "[Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::InvariantCulture; [Console]::OutputEncoding = [Text.Encoding]::UTF8; $OutputEncoding = [Text.Encoding]::UTF8; $PSDefaultParameterValues = @{ 'Get-Content:Encoding' = 'utf8'; 'Import-Csv:Encoding' = 'utf8'; 'Select-String:Encoding' = 'utf8'; 'Out-File:Encoding' = 'utf8'; 'Set-Content:Encoding' = 'utf8'; 'Add-Content:Encoding' = 'utf8'; 'Export-Csv:Encoding' = 'utf8'; 'Export-Csv:NoTypeInformation' = $true };";
+const UTF8: &str = "[Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::InvariantCulture; [Console]::OutputEncoding = [Text.Encoding]::UTF8; $OutputEncoding = [Text.Encoding]::UTF8; try { $haloWindow = $Host.UI.RawUI.BufferSize; $haloWindow.Width = 1000; $Host.UI.RawUI.BufferSize = $haloWindow } catch { }; $PSDefaultParameterValues = @{ 'Get-Content:Encoding' = 'utf8'; 'Import-Csv:Encoding' = 'utf8'; 'Select-String:Encoding' = 'utf8'; 'Out-File:Encoding' = 'utf8'; 'Set-Content:Encoding' = 'utf8'; 'Add-Content:Encoding' = 'utf8'; 'Export-Csv:Encoding' = 'utf8'; 'Export-Csv:NoTypeInformation' = $true };";
 
 /// Remove-Item, Move-Item and Rename-Item, taking native paths.
 ///

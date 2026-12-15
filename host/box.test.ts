@@ -224,3 +224,12 @@ test('and by one on the user\'s computer', { skip: process.platform !== 'win32' 
   const dir = encodingFolder(mkdtempSync(join(tmpdir(), 'halo-enc-')));
   survived(dir, (await runShell(ROUND_TRIP, dir, new AbortController().signal)).out);
 });
+
+test('a long line comes back as one line', { skip }, async () => {
+  const box = newBox();
+  writeFileSync(join(box, 'server.log'), `10:07:11 WARN order 7391 rejected ${'and more '.repeat(20)}end\n`);
+  const { out } = await runShell('Select-String -Path server.log -Pattern 7391; Get-ChildItem', box, new AbortController().signal, 20_000, { dir: box });
+  // It used to be cut at 120 characters: "10:07" on one line and ":11 WARN" on the next.
+  assert.match(out, /server\.log:1:10:07:11 WARN order 7391 rejected .* end/);
+  assert.doesNotMatch(out, /[ \t]{20,}\r?\n/, 'and a table is not padded out to the width of the window');
+});

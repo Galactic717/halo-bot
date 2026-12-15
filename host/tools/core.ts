@@ -211,7 +211,9 @@ export function runShell(
         });
     let out = '';
     const push = (text: string) => {
-      out += text;
+      // A table is padded to the width of the window, and the window is wide.
+      const line = out.lastIndexOf('\n') + 1;
+      out = out.slice(0, line) + (out.slice(line) + text).replace(/[ \t]+(?=\r?\n)/g, '');
       if (out.length > MAX_OUTPUT * 2) out = out.slice(-MAX_OUTPUT * 2);
     };
     // Decoded by the stream, so a letter split between two chunks is still one letter.
@@ -241,6 +243,8 @@ export function runShell(
  */
 const UTF8_OUTPUT =
   '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding; ' +
+  // Wide, or a line is cut at 120 characters: "10:07" on one, ":11 WARN order rejected" on the next.
+  'try { $haloWindow = $Host.UI.RawUI.BufferSize; $haloWindow.Width = 1000; $Host.UI.RawUI.BufferSize = $haloWindow } catch { }; ' +
   // Files too, and reading as well as writing: read in one encoding and written in the other, a list in
   // Ukrainian comes back as nonsense and the original is gone. The box's helper does the same.
   "foreach ($c in 'Get-Content','Import-Csv','Select-String','Set-Content','Add-Content','Out-File','Export-Csv') { $PSDefaultParameterValues[\"${c}:Encoding\"] = 'utf8' }; ";
