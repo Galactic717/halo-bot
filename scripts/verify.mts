@@ -132,6 +132,7 @@ function stubComputer(): ComputerPort {
     ensure: async () => {},
     handOver: async () => {},
     navigate: async () => ({ url: 'about:blank', title: 'blank' }),
+    address: () => 'about:blank',
     act: async () => 'clicked',
     readPage: async () => 'a page',
     screenshot: async () => '',

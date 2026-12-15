@@ -491,6 +491,10 @@ export class Computer implements ComputerPort {
     return `# ${page.title}\n${page.url}\n\n${listed || '(no controls found)'}${page.more ? `\n(${page.more} more further down; scroll and look again)` : ''}`;
   }
 
+  address(agentId: string): string {
+    return this.screens.get(agentId)?.view.webContents.getURL() ?? '';
+  }
+
   async describeTarget(agentId: string, target: Target): Promise<PageControl | undefined> {
     const seen = await inPage(this.screen(agentId).view.webContents, describeControl, target).catch(() => null);
     if (seen) return seen;

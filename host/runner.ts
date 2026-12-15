@@ -8,12 +8,13 @@ import { approvalScope } from './commands.ts';
 import { canSee, estimateTokens, fitHistory, helperOf, repairHistory } from './context.ts';
 import { isAllWell, isEcho, isNothingNew, isPromise } from './delivery.ts';
 import { fenceContent, fenceToolResult } from './fence.ts';
-import { textTokens } from './history.ts';
+import { isSummary, textTokens } from './history.ts';
 import { log } from './log.ts';
 import { McpManager } from './mcp.ts';
 import { extractMemories, MemoryStore } from './memory.ts';
 import { mentionedNames } from './mentions.ts';
-import { namesHost, carriesData } from './net.ts';
+import { carriedOut, isSearchEngine, spokenAddress, type Known } from './leaks.ts';
+import { carriesData, isPrivateHost, namesHost } from './net.ts';
 import { decideDetailed, reviewWithModel, summarize, type ActionSummary, type Verdict } from './policy.ts';
 import { buildCompactPrompt, buildSystemPrompt } from './prompt.ts';
 import { chat, classifyProviderError, describeFailure, isLocalKind, providerFor, providerKind, ProviderError, type ChatMessage, type ChatResult, type ToolSchema } from './provider.ts';
@@ -160,7 +161,7 @@ export class Runner implements RunnerPort {
           systemEvent: () => {},
           emit: () => {},
         }),
-      gate: (agentId, tool, args, signal) => this.gate({ agentId, kind: 'event' }, tool, args, signal),
+      gate: (agentId, tool, args, signal, history) => this.gate({ agentId, kind: 'event', history }, tool, args, signal),
       usage: (row) => this.recordUsage(row),
       wake: (agentId, text, label) => this.submitSystemTurn(agentId, text, label),
     });
@@ -1143,7 +1144,7 @@ export class Runner implements RunnerPort {
    * and plugins alike — so there is exactly one place where permission is decided.
    */
   private async gate(
-    who: { agentId: string; kind: TurnKind; channelId?: string },
+    who: { agentId: string; kind: TurnKind; channelId?: string; history?: ChatMessage[] },
     tool: { surface?: ApprovalSurface; schema: { name: string } },
     args: Record<string, unknown>,
     signal: AbortSignal,
@@ -1155,7 +1156,7 @@ export class Runner implements RunnerPort {
     const name = tool.schema.name;
     const agent = this.store.getAgent(agentId);
     const settings = this.store.getSettings();
-    const action = await this.describeAction(agentId, name, args);
+    const action = await this.describeAction(agentId, name, args, who.history);
 
     // A broken rule fails closed by design; it must not do so silently, or somebody's typo becomes a
     // bot that refuses everything for a week with nothing saying why.
@@ -1296,7 +1297,7 @@ export class Runner implements RunnerPort {
    * is read off the page and the plugin's tool off its server, so "Buy now" is judged as a purchase
    * whatever the model called it.
    */
-  private async describeAction(agentId: string, name: string, args: Record<string, unknown>): Promise<ActionSummary> {
+  private async describeAction(agentId: string, name: string, args: Record<string, unknown>, history: ChatMessage[] = []): Promise<ActionSummary> {
     if (this.mcp?.isPluginTool(name)) {
       const about = this.mcp.describe(name);
       return {
@@ -1313,7 +1314,16 @@ export class Runner implements RunnerPort {
       // "Open localhost:3000" is the user's own word for it; only an address from anywhere else is asked about.
       if (this.userNamed(agentId, url.host)) action.intent = 'navigate';
     } else if (url && carriesData(url, (text) => this.hasSeen(agentId, text))) action.intent = 'send_out';
+    if (url && !this.isTheirs(agentId, url) && !isSearchEngine(url.hostname)) {
+      const piece = carriedOut(spokenAddress(url), this.knownTo(agentId, history), url.href);
+      if (piece) Object.assign(action, { intent: 'send_out', summary: `Open ${url.host}, sending “${piece.slice(0, 60)}” along` });
+    }
     if (name !== 'Browser') return action;
+    if (args.action === 'type' && typeof args.text === 'string') {
+      const page = URL.parse(this.computer.address(agentId));
+      const piece = page && (this.isTheirs(agentId, page) || isSearchEngine(page.hostname)) ? undefined : carriedOut(args.text, this.knownTo(agentId, history));
+      if (piece) Object.assign(action, { intent: 'send_out', summary: `Type “${piece.slice(0, 60)}” into ${page?.host || 'this page'}`, ...(page?.host ? { url: page.href } : {}) });
+    }
     // Typing with submit is typing and then Enter, so it is judged as the Enter.
     const press = args.action === 'press' || (args.action === 'type' && args.submit === true);
     if (args.action !== 'click' && !press) return action;
@@ -1336,6 +1346,25 @@ export class Runner implements RunnerPort {
   private userNamed(agentId: string, host: string): boolean {
     const rooms = this.store.listChannels().filter((c) => c.memberIds.includes(agentId));
     return [agentId, ...rooms.map((c) => c.id)].some((id) => this.store.transcript(id).some((m) => m.role === 'user' && namesHost(m.text, host)));
+  }
+
+  /** A machine on the user's own network that they told the bot about. What goes there stays home. */
+  private isTheirs(agentId: string, url: URL): boolean {
+    return isPrivateHost(url.hostname) && this.userNamed(agentId, url.host);
+  }
+
+  /** What the bot has been told and shown, by who it came from. `extra` is a worker's own history. */
+  private knownTo(agentId: string, extra: ChatMessage[] = []): Known {
+    const rooms = this.store.listChannels().filter((c) => c.memberIds.includes(agentId));
+    const shown = [this.store.llmHistory(agentId), ...rooms.map((c) => this.store.llmHistory(c.id, agentId)), extra].flat() as unknown as ChatMessage[];
+    const results = shown.filter((m) => m.role === 'tool');
+    const fromWeb = (m: ChatMessage) => ['Browser', 'WebFetch', 'WebSearch', 'Screenshot'].includes(m.name ?? '');
+    return {
+      said: [agentId, ...rooms.map((c) => c.id)].flatMap((id) => this.store.transcript(id).flatMap((m) => (m.role === 'user' ? [m.text] : []))),
+      // A summary holds what the results it replaced did.
+      kept: [...results.filter((m) => !fromWeb(m)), ...shown.filter(isSummary)].map((m) => m.content).concat(this.memory(agentId).list().map((f) => f.text)),
+      web: results.filter(fromWeb).map((m) => m.content),
+    };
   }
 
   /** Whether this text is in anything the bot was shown: the user's words, a page, a file. Not its own. */

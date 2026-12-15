@@ -28,6 +28,7 @@ function stubComputer(): ComputerPort {
     ensure: async () => {},
     handOver: async () => {},
     navigate: async () => ({ url: '', title: '' }),
+    address: () => '',
     act: async () => '',
     readPage: async () => '',
     screenshot: async () => '',

@@ -31,7 +31,8 @@ export interface WorkerHost {
   store: Store;
   provider(agentId: string): Settings['provider'];
   context(agentId: string, signal: AbortSignal, say: (text: string) => void): ToolContext;
-  gate(agentId: string, tool: Tool, args: Record<string, unknown>, signal: AbortSignal): Promise<{ allowed: true } | { allowed: false; output: string }>;
+  /** `history` is the worker's own, so that what it has read counts when it opens an address. */
+  gate(agentId: string, tool: Tool, args: Record<string, unknown>, signal: AbortSignal, history: ChatMessage[]): Promise<{ allowed: true } | { allowed: false; output: string }>;
   usage(row: Omit<UsageRow, 'at' | 'agentId'> & { agentId: string }): void;
   /** Wakes the bot with something that finished. */
   wake(agentId: string, text: string, label: string): void;
@@ -197,7 +198,7 @@ export class Workers {
           if (signal.aborted) break;
           run.steps.push(`${call.name} ${JSON.stringify(call.args).slice(0, 90)}`);
           const tool = TOOLS_BY_NAME.get(call.name);
-          const content = tool && allowed.includes(call.name) ? await this.call(ctx, tool, call.args, signal) : `${call.name} is not available to you.`;
+          const content = tool && allowed.includes(call.name) ? await this.call(ctx, tool, call.args, signal, history) : `${call.name} is not available to you.`;
           history.push({ role: 'tool', tool_call_id: call.id, name: call.name, content });
         }
       }
@@ -214,9 +215,9 @@ export class Workers {
     this.host.wake(agentId, `${run.description}\n\n${fenceContent(`task:${run.id}`, run.report || '(no report)')}`, `Background task ${run.id} finished`);
   }
 
-  private async call(ctx: ToolContext, tool: Tool, args: Record<string, unknown>, signal: AbortSignal): Promise<string> {
+  private async call(ctx: ToolContext, tool: Tool, args: Record<string, unknown>, signal: AbortSignal, history: ChatMessage[]): Promise<string> {
     try {
-      const gate = await this.host.gate(ctx.agentId, tool, args, signal);
+      const gate = await this.host.gate(ctx.agentId, tool, args, signal, history);
       if (signal.aborted) return 'Stopped.';
       return fenceToolResult(tool.schema.name, gate.allowed ? (await tool.run(ctx, args)).output : gate.output);
     } catch (error) {

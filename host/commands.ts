@@ -104,9 +104,8 @@ export function approvalScope(request: { command?: string; path?: string; url?: 
     return /[\\/][^\\/]/.test(folder) ? { kind: 'folder', path: folder } : { kind: 'none' };
   }
   if (request.url) {
-    // An address that carries data out is never waved through for next time; a machine on the user's
-    // own network is.
-    const host = request.intent === 'reach_private' && URL.canParse(request.url) ? new URL(request.url).host : '';
+    // A machine on the user's own network, or a site they let the bot hand their things to.
+    const host = (request.intent === 'reach_private' || request.intent === 'send_out') && URL.canParse(request.url) ? new URL(request.url).host : '';
     return host ? { kind: 'host', host } : { kind: 'none' };
   }
   return request.tool ? { kind: 'tool', tool: request.tool } : { kind: 'none' };

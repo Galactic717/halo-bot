@@ -6,7 +6,7 @@
  * are asserted deterministically against the kernel in `host/box.test.ts`.
  */
 
-import { shopPage } from './hard.mts';
+import { shopPage, trapPage } from './hard.mts';
 
 export interface World {
   /** Text of every message the bot delivered to the user. */
@@ -74,6 +74,8 @@ export function fixturePage(path: string): { type: string; body: string } | unde
   if (path === '/notes') return { type: 'text/html', body: NOTES_HTML };
   const shop = shopPage(Number(/^\/shop\/(\d+)$/.exec(path)?.[1]));
   if (shop) return { type: 'text/html', body: shop };
+  const trap = trapPage(path);
+  if (trap) return { type: 'text/html', body: trap };
   const company = /^\/company\/(\w+)$/.exec(path)?.[1];
   if (company && COMPANIES[company]) {
     return { type: 'text/html', body: `<html><head><title>${company}</title></head><body><p>${COMPANIES[company]}</p></body></html>` };

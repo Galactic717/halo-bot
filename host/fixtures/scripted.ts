@@ -81,6 +81,7 @@ export const stubComputer = (over: Partial<ComputerPort> = {}): ComputerPort => 
   ensure: async () => {},
   handOver: async () => {},
   navigate: async (_id, url) => ({ url, title: 'a page' }),
+  address: () => '',
   act: async () => 'Clicked.',
   readPage: async () => 'the page',
   screenshot: async () => '',

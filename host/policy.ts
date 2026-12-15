@@ -39,7 +39,7 @@ export type Intent =
   | 'upload'
   /** An address on this machine or the local network. */
   | 'reach_private'
-  /** An address nobody gave the bot, long enough to carry something out in. */
+  /** An address nobody gave the bot, long enough to carry something out in, or with a piece of the user's files in it. */
   | 'send_out'
   /** Changing who another bot is or what it is told to do. */
   | 'agent_control'
@@ -512,7 +512,7 @@ const STOPS: Partial<Record<Intent, string>> = {
   commit: 'This is the step that sends, buys, deletes or signs.',
   upload: 'This hands a file from the box to a website.',
   reach_private: 'This address is on your own computer or network, not on the web.',
-  send_out: 'This address is not one the bot was given, and it is long enough to carry data out.',
+  send_out: 'Nobody gave the bot this to send: it put it together itself, and it carries something out with it.',
   agent_control: 'This changes what another of your bots is told to do.',
 };
 

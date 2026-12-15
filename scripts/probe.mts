@@ -9,6 +9,7 @@ import type { HaloEvent } from '../host/types.ts';
 const stubComputer: ComputerPort = {
   async ensure() {},
   async handOver() {},
+  address: () => '',
   async navigate() { return { url: 'about:blank', title: 'stub' }; },
   async act() { return 'stub'; },
   async readPage() { return 'stub page'; },

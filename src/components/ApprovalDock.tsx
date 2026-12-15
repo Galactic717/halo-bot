@@ -10,6 +10,8 @@ function scopeSentence(scope: ApprovalScope): string {
       return scope.exact ? 'Always and Never cover this exact command, for every bot.' : `Always and Never cover commands starting “${scope.text}”, for every bot.`;
     case 'folder':
       return `Always and Never cover files in ${scope.path}, for every bot.`;
+    case 'host':
+      return `Always and Never cover ${scope.host}, for every bot.`;
     case 'tool':
       return 'Always and Never cover this one tool, for every bot.';
     default:
