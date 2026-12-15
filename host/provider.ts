@@ -509,7 +509,10 @@ export function parseContentToolCalls(
   // Gemma's own call syntax, when the server did not turn it into tool_calls. The braces are matched, not
   // searched for: two calls in a row used to be read as one, with nothing in it.
   const said = plainQuotes(text);
+  const objects = objectSpans(said);
   for (const m of said.matchAll(/(?:<\|tool_call>\s*)?call:([A-Za-z_]\w*)\s*(?=\{)/g)) {
+    // Inside what another call says or writes it is only text: "to see the files, run call:ListFiles{}".
+    if (objects.some((o) => m.index > o.start && m.index < o.end)) continue;
     const name = byLower.get(m[1]!.toLowerCase());
     const from = m.index + m[0].length;
     const body = name ? objectSpans(said.slice(from))[0] : undefined;
@@ -530,7 +533,7 @@ export function parseContentToolCalls(
   let at = 0;
   for (const span of cut.sort((a, b) => a.start - b.start)) {
     rest += text.slice(at, span.start);
-    at = span.end;
+    at = Math.max(at, span.end);
   }
   rest += text.slice(at);
   rest = rest

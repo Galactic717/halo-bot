@@ -28,9 +28,11 @@ export class SkillStore {
       .filter((f) => f.endsWith('.md'))
       .map((file) => {
         const raw = readFileSync(join(this.dir, file), 'utf8');
-        const name = /^#\s+(.+)$/m.exec(raw)?.[1]?.trim() ?? file.replace(/\.md$/, '');
-        const description = /^>\s+(.+)$/m.exec(raw)?.[1]?.trim() ?? '';
-        const body = raw.replace(/^#.*$/m, '').replace(/^>.*$/m, '').trim();
+        // The name and the line about it are at the top. Further down, `#` and `>` are the recipe's own.
+        const head = /^\s*#[ \t]+(.+)(?:\s*\n[ \t]*>[ \t]*(.*))?/.exec(raw);
+        const name = head?.[1]?.trim() ?? file.replace(/\.md$/, '');
+        const description = head?.[2]?.trim() ?? '';
+        const body = raw.slice(head?.[0].length ?? 0).trim();
         return { id: file.replace(/\.md$/, ''), name, description, body, updatedAt: 0 };
       });
   }

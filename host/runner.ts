@@ -1,20 +1,21 @@
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import { runAgUi, type AgUiMessage } from './agui.ts';
 import { Approvals, type HeldCall } from './approvals.ts';
 import { AuditLog } from './audit.ts';
 import { approvalScope } from './commands.ts';
 import { canSee, estimateTokens, fitHistory, helperOf, repairHistory } from './context.ts';
-import { isAllWell, isEcho, isNothingNew, isPromise } from './delivery.ts';
+import { isAllWell, isEcho, isNothingNew, isPromise, isRemark } from './delivery.ts';
 import { fenceContent, fenceToolResult } from './fence.ts';
 import { isSummary, textTokens } from './history.ts';
 import { log } from './log.ts';
 import { McpManager } from './mcp.ts';
-import { extractMemories, MemoryStore } from './memory.ts';
+import { EXCHANGES_AT_ONCE, extractMemories, MemoryStore } from './memory.ts';
 import { mentionedNames } from './mentions.ts';
 import { carriedOut, isSearchEngine, spokenAddress, type Known } from './leaks.ts';
 import { carriesData, isPrivateHost, namesHost } from './net.ts';
+import { IMAGE_TYPES, withPictures } from './pictures.ts';
 import { decideDetailed, reviewWithModel, summarize, type ActionSummary, type Verdict } from './policy.ts';
 import { buildCompactPrompt, buildSystemPrompt } from './prompt.ts';
 import { chat, classifyProviderError, describeFailure, isLocalKind, providerFor, providerKind, ProviderError, type ChatMessage, type ChatResult, type ToolSchema } from './provider.ts';
@@ -228,7 +229,9 @@ export class Runner implements RunnerPort {
     const item: QueueItem = { kind: 'resume', text: '', images: [] };
     const channel = this.store.getChannel(conversationId);
     if (!channel) return this.enqueue(conversationId, item);
-    const last = this.store.transcript(conversationId).findLast((m) => m.fromAgentId)?.fromAgentId ?? channel.memberIds[0];
+    // Whoever spoke last, if they are still there.
+    const here = channel.memberIds.filter((id) => this.store.getAgent(id));
+    const last = this.store.transcript(conversationId).findLast((m) => m.fromAgentId && here.includes(m.fromAgentId))?.fromAgentId ?? here[0];
     if (last) this.enqueue(last, item, conversationId);
   }
 
@@ -253,6 +256,13 @@ export class Runner implements RunnerPort {
     this.workers.stopAll(id);
     // A worker may have been the one holding a question, with no turn of the bot's own running.
     this.refreshStatus(id);
+  }
+
+  /** Halo is quitting: everybody stops, and gets a moment to write down where they were. */
+  async close() {
+    if (this.memoryTimer) clearTimeout(this.memoryTimer);
+    for (const { id } of this.store.listAgents()) this.stop(id);
+    for (const end = Date.now() + 2500; this.running.size > 0 && Date.now() < end; ) await new Promise((resolve) => setTimeout(resolve, 25));
   }
 
   // ------------------------------------------------------------- RunnerPort
@@ -407,10 +417,17 @@ export class Runner implements RunnerPort {
 
   private enqueue(agentId: string, item: QueueItem, channelId?: string) {
     const key = conversationKey(agentId, channelId);
-    // A word from the user does not wait behind the work it is about.
-    const line = item.kind === 'user' && this.running.has(key) ? this.inboxes : this.queues;
-    line.set(key, [...(line.get(key) ?? []), item]);
-    if (line === this.queues) void this.drain(key);
+    const fromUser = item.kind === 'user';
+    // A word from the user does not wait behind the work it is about. A routine is not that work: the answer
+    // would be written down as what the routine found, so there it is a turn of its own, the next one.
+    if (fromUser && this.running.has(key) && this.turns.get(key)?.kind !== 'event') {
+      this.inboxes.set(key, [...(this.inboxes.get(key) ?? []), item]);
+      return;
+    }
+    const queue = [...(this.queues.get(key) ?? [])];
+    queue.splice(fromUser ? queue.findLastIndex((i) => i.kind !== 'event') + 1 : queue.length, 0, item);
+    this.queues.set(key, queue);
+    void this.drain(key);
   }
 
   private async drain(key: string) {
@@ -482,7 +499,8 @@ export class Runner implements RunnerPort {
     } finally {
       this.turns.delete(key);
     }
-    if (item.kind === 'user' && this.store.getAgent(agentId)) this.memory(agentId).queue({ user: item.text, assistant: turn.sent.join('\n') });
+    // With whatever was added on the way: a message sent while the bot was busy is as worth keeping as the first.
+    if (turn.kind === 'user' && this.store.getAgent(agentId)) this.memory(agentId).queue({ user: turn.request.trim(), assistant: turn.sent.join('\n') });
     const summary = outcome.ok ? (turn.sent.at(-1) ?? '') : (outcome.note ?? '');
     if (summary) this.ended = [{ agentId, text: summary.slice(0, 200), at: Date.now(), ok: outcome.ok }, ...this.ended].slice(0, 40);
     log(outcome.ok ? 'info' : 'warn', 'turn.done', { agentId, kind: item.kind, ms: Date.now() - turn.startedAt, ok: outcome.ok, sent: turn.sent.length });
@@ -504,7 +522,8 @@ export class Runner implements RunnerPort {
       if (signal.aborted) return this.stopped(turn);
       // A question ends the turn: their answer arrives as the next message.
       if (turn.asked) return this.finished(turn);
-      this.readInbox(turn);
+      // Something new to do is something new to check.
+      if (this.readInbox(turn)) checked = !this.compact(turn.agent);
 
       const result = await this.callModel(turn);
       if (signal.aborted) return this.stopped(turn);
@@ -527,7 +546,7 @@ export class Runner implements RunnerPort {
         }
       }
       // "Yes, everything matches" instead of the one word. Whoever asked wants the answer, not the remark.
-      const remark = draft && result.toolCalls.length === 0 && (isAllWell(said) || (turn.draftHolds && said.length < draft.length / 2));
+      const remark = draft && turn.draftHolds && result.toolCalls.length === 0 && isRemark(said, draft);
       const text = remark ? draft : said;
       this.appendAssistant(turn, result);
 
@@ -555,7 +574,8 @@ export class Runner implements RunnerPort {
           continue;
         }
         if (isEcho(text, turn.sent)) return this.finished(turn);
-        if (turn.worked && !checked && turn.request) {
+        // On the last step there is no going over it any more; an answer unchecked beats none.
+        if (turn.worked && !checked && turn.request && step + 1 < maxSteps) {
           checked = true;
           turn.draft = text;
           this.askToCheck(turn);
@@ -765,9 +785,9 @@ export class Runner implements RunnerPort {
   }
 
   /** What the user wrote since the last step goes in before the next one, as an instruction that counts. */
-  private readInbox(turn: Turn) {
+  private readInbox(turn: Turn): boolean {
     const notes = this.inboxes.get(turn.key);
-    if (!notes?.length) return;
+    if (!notes?.length) return false;
     this.inboxes.delete(turn.key);
     for (const note of notes) {
       this.appendUser(turn.key, note, true);
@@ -776,6 +796,10 @@ export class Runner implements RunnerPort {
     // They are owed an answer to this, whatever was said before.
     turn.unreported = true;
     turn.kind = 'user';
+    // An answer held back was to what they asked before.
+    turn.draft = '';
+    turn.draftHolds = true;
+    return true;
   }
 
   /**
@@ -978,15 +1002,16 @@ export class Runner implements RunnerPort {
     this.remembering = true;
     try {
       for (const agent of this.store.listAgents()) {
-        if (this.running.size > 0) return;
         const memory = this.memory(agent.id);
-        const exchanges = memory.queued();
-        if (exchanges.length === 0) continue;
-        const changed = await extractMemories(helperOf(providerFor(provider, agent)), memory, exchanges);
-        if (!this.store.getAgent(agent.id)) continue;
-        // Only what was read: something may have been said while the model was reading it.
-        memory.dequeue(exchanges.length);
-        if (changed > 0) this.systemEvent(agent.id, { kind: 'memory', label: 'Updated memory' });
+        let changed = 0;
+        for (let batch = memory.queued().slice(0, EXCHANGES_AT_ONCE); batch.length > 0; batch = memory.queued().slice(0, EXCHANGES_AT_ONCE)) {
+          if (this.running.size > 0) return;
+          changed += await extractMemories(helperOf(providerFor(provider, agent)), memory, batch);
+          if (!this.store.getAgent(agent.id)) break;
+          // Only what was read: something may have been said while the model was reading it.
+          memory.dequeue(batch.length);
+        }
+        if (changed > 0 && this.store.getAgent(agent.id)) this.systemEvent(agent.id, { kind: 'memory', label: 'Updated memory' });
       }
     } catch (error) {
       // The queue is still on disk; the next quiet moment tries again.
@@ -1024,6 +1049,8 @@ export class Runner implements RunnerPort {
       sendWidget: (widget: Widget) => {
         turn.asked = true;
         turn.unreported = false;
+        // An answer it was still going over, and now has a question about, is not one to leave standing.
+        if (turn.draft) this.preview(turn, '', true);
         turn.activity = null;
         return this.say({ agentId: turn.target, role: 'agent', text: '', widget, ...(turn.channelId ? { fromAgentId: turn.agent.id } : {}) });
       },
@@ -1390,7 +1417,7 @@ export class Runner implements RunnerPort {
 }
 
 /** Tools that talk rather than work. */
-const TALKING = new Set(['SendMessage', 'ReactToMessage', 'AskUser']);
+const TALKING = new Set(['SendMessage', 'ReactToMessage', 'AskUser', 'HandOverComputer']);
 
 /** Surfaces worth a model review; reading a page or listing files is not one of them. */
 const REVIEWED_SURFACES = new Set<ApprovalSurface>(['external_shell', 'external_read', 'file_write', 'shell']);
@@ -1467,32 +1494,4 @@ function toAgUiMessage(message: ChatMessage, index: number): AgUiMessage {
     ...(message.tool_call_id ? { toolCallId: message.tool_call_id } : {}),
     ...(message.tool_calls ? { toolCalls: message.tool_calls } : {}),
   };
-}
-
-const IMAGE_TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
-const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
-
-/**
- * Turns the paths a message carries into pictures, at the last moment. The history holds paths: one
- * screenshot inlined there was megabytes of base64 in a file that is read back on every start.
- */
-function withPictures(message: ChatMessage, sees: boolean): ChatMessage {
-  if (!message.images?.length) return message;
-  const { images, ...rest } = message;
-  const shown = sees ? images.map(imageDataUrl).filter((url): url is string => Boolean(url)) : [];
-  if (shown.length) return { ...rest, images: shown };
-  return { ...rest, content: `${rest.content}\n[${images.length === 1 ? 'a picture' : `${images.length} pictures`} you cannot see: ${images.map((p) => (p.startsWith('data:') ? 'inline' : p)).join(', ')}]` };
-}
-
-function imageDataUrl(path: string): string | null {
-  // Histories written before this held the picture itself.
-  if (path.startsWith('data:')) return path;
-  const type = IMAGE_TYPES[extname(path).toLowerCase()];
-  if (!type) return null;
-  try {
-    if (statSync(path).size > MAX_IMAGE_BYTES) return null;
-    return `data:${type};base64,${readFileSync(path).toString('base64')}`;
-  } catch {
-    return null;
-  }
 }

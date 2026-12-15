@@ -190,6 +190,7 @@ export const WEB_TOOLS: Tool[] = [
         if (!at) return { output: 'The image endpoint returned an address that is not on the web.', isError: true };
         // The server the user set up may be local and hand back a local address; nobody else may.
         const picture = await fetchPage(at, { signal: ctx.signal, allowPrivate: at.hostname === URL.parse(base)?.hostname, userAgent: USER_AGENT });
+        if (picture.status >= 400) return { output: `The picture was made, but its address answered ${picture.status}.`, isError: true };
         writeFileSync(file, picture.body);
       } else {
         return { output: 'The image endpoint returned nothing usable.', isError: true };

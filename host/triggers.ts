@@ -75,6 +75,18 @@ export function nextRun(routine: Pick<Routine, 'triggers'>, from = Date.now(), t
  */
 export const MIN_INTERVAL_MINUTES = 15;
 
+/** A trigger out of a file somebody else wrote, or nothing when it is not one that could ever fire. */
+export function readTrigger(raw: unknown): RoutineTrigger | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const { kind, everyMinutes, hour, minute, weekday } = raw as Record<string, unknown>;
+  const whole = (v: unknown, most: number): v is number => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= most;
+  if (kind === 'webhook') return { kind, token: '' };
+  if (kind === 'interval') return typeof everyMinutes === 'number' && everyMinutes > 0 && everyMinutes <= 525_600 ? { kind, everyMinutes } : undefined;
+  if (!whole(hour, 23) || !whole(minute, 59)) return undefined;
+  if (kind === 'daily' || kind === 'weekdays') return { kind, hour, minute };
+  return kind === 'weekly' && whole(weekday, 6) ? { kind, weekday, hour, minute } : undefined;
+}
+
 /** Applies the interval floor. Every path that builds a trigger goes through this one. */
 export function clampTrigger(trigger: RoutineTrigger): RoutineTrigger {
   if (trigger.kind !== 'interval') return trigger;

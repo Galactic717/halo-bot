@@ -177,20 +177,32 @@ export async function compactHistory(
  * Losing the beginning is bad; a bot that can never answer again is worse.
  */
 export function dropOldest(messages: ChatMessage[], budget: number): ChatMessage[] {
+  // What was asked for stays, in a part of the room there is: it is not worth losing the rest over.
+  const head = (cut: number): ChatMessage[] => {
+    if (cut === 0) return [];
+    const request = messages.slice(0, cut).findLast(isRequest)?.content.slice(0, Math.min(4000, Math.floor(budget * 0.8)));
+    return [{ role: 'user', content: `${SUMMARY_MARKER}\n(The beginning was dropped to make room.)${request ? `\n${request}` : ''}` }];
+  };
+  const size = (cut: number) => estimateTokens(head(cut)) + estimateTokens(messages.slice(cut));
   let cut = 0;
-  while (cut < messages.length - 2 && estimateTokens(messages.slice(cut)) > budget) {
+  while (cut < messages.length - 2 && size(cut) > budget) {
     cut++;
     while (cut < messages.length - 2 && messages[cut]!.role === 'tool') cut++;
   }
   // Results without the call they answer are thrown away on the next step, so the call stays with them.
   while (cut > 0 && messages[cut]!.role === 'tool') cut--;
-  const request = messages.slice(0, cut).findLast(isRequest);
-  const kept = messages.slice(cut);
-  // One step alone can be too much: then every part of it is cut to its share.
-  if (estimateTokens(kept) > budget) {
-    const share = Math.max(400, Math.floor((budget * 3) / kept.length));
-    kept.forEach((m, i) => (kept[i] = { ...m, content: bothEnds(m.content, share) }));
-  }
-  if (cut === 0) return kept;
-  return [{ role: 'user', content: `${SUMMARY_MARKER}\n(The beginning was dropped to make room.)${request ? `\n${request.content.slice(0, 4000)}` : ''}` }, ...kept];
+  if (size(cut) <= budget) return [...head(cut), ...messages.slice(cut)];
+
+  // One step alone can be too much: then its pictures go, and every part of it is cut to its share.
+  const start = head(cut);
+  const kept = messages.slice(cut).map((m): ChatMessage => ({ ...omit(m, 'images'), content: m.images?.length ? `${m.content}\n[a picture, dropped to make room]` : m.content }));
+  const share = Math.max(60, Math.floor(((budget - estimateTokens(start)) * 2) / kept.length) - 60);
+  return [
+    ...start,
+    ...kept.map((m) => ({
+      ...m,
+      content: bothEnds(m.content, share),
+      ...(m.tool_calls ? { tool_calls: m.tool_calls.map((c) => (c.function.arguments.length > share * 2 ? { ...c, function: { ...c.function, arguments: '{"dropped":"to make room"}' } } : c)) } : {}),
+    })),
+  ];
 }

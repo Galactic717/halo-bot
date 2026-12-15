@@ -1,12 +1,16 @@
 // A turn from the first word to the last: what reaches the user, what the model is sent, how it ends.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { botOn, type Request, type Step } from './fixtures/scripted.ts';
-import { isEcho, isNothingNew, isPromise } from './delivery.ts';
+import { botOn, scriptedModel, stubComputer, type Request, type Step } from './fixtures/scripted.ts';
+import { isEcho, isNothingNew, isPromise, isRemark } from './delivery.ts';
 import { FENCE_TAG } from './fence.ts';
 import type { McpManager } from './mcp.ts';
+import { Runner } from './runner.ts';
+import { Scheduler } from './scheduler.ts';
+import { Store } from './store.ts';
 
 const write = (path: string): Step => ({ calls: [{ name: 'Write', args: { path, content: 'x' } }] });
 const send = (text: string): Step => ({ calls: [{ name: 'SendMessage', args: { text } }] });
@@ -417,4 +421,151 @@ test('and one that will not hear it is stopped, and says how far it got', async 
   } finally {
     bot.close();
   }
+});
+
+test('on its last step a bot gives its answer instead of going over it', async () => {
+  const bot = await botOn(
+    [
+      { calls: [{ name: 'Write', args: { path: 'a.txt', content: '42' } }] },
+      { text: 'Saved 42 to a.txt.' },
+      { text: 'ok', onCheck: true },
+    ],
+    {
+      settings: { provider: { profile: 'compact', maxSteps: 2 } },
+    },
+  );
+  try {
+    await bot.say('Write 42 to a.txt.');
+    assert.deepEqual(
+      { told: bot.told(), notFinished: bot.lines().some((l) => l.startsWith('Not finished')) },
+      { told: ['Saved 42 to a.txt.'], notFinished: false },
+    );
+  } finally {
+    bot.close();
+  }
+});
+
+test('what the user writes while an answer is being gone over gets an answer of its own', async () => {
+  let inject: () => void = () => {};
+  const bot = await botOn(
+    [
+      { calls: [{ name: 'Write', args: { path: 'a.txt', content: '1' } }] },
+      { text: 'The first answer, with plenty of explanation in it.' },
+      {
+        onCheck: true,
+        before: () => inject(),
+        text: 'The answer put right, with all of its details and the explanation.',
+      },
+      { text: 'Yes.' },
+    ],
+    {
+      settings: { provider: { profile: 'compact' } },
+    },
+  );
+  inject = () => {
+    bot.runner.submitUserMessage(bot.agent.id, 'Is a.txt ready?');
+  };
+  try {
+    await bot.say('Create a.txt.');
+    const llm = bot.store.llmHistory(bot.agent.id);
+    const keptSecondQuestion = llm.some((m) => String(m.content ?? '').includes('Is a.txt ready?'));
+    assert.deepEqual(
+      { told: bot.told(), keptSecondQuestion },
+      { told: ['The answer put right, with all of its details and the explanation.', 'Yes.'], keptSecondQuestion: true },
+    );
+  } finally {
+    bot.close();
+  }
+});
+
+test('a short answer put right replaces the long one, and an answer from before a fix never goes out', async () => {
+  const botA = await botOn(
+    [
+      { calls: [{ name: 'Write', args: { path: 'price.txt', content: '42.50' } }] },
+      { text: 'I wrote the price file and checked everything carefully. The final calculated total price is $42.50.' },
+      { onCheck: true, text: '$42.50' },
+    ],
+    { settings: { provider: { profile: 'compact' } } },
+  );
+
+  // Here it found a mistake, put it right, and then had nothing to say.
+  const botB = await botOn(
+    [
+      { calls: [{ name: 'Write', args: { path: 'out.txt', content: 'wrong' } }] },
+      { text: 'Wrote WRONG_VALUE to out.txt.' },
+      { onCheck: true, calls: [{ name: 'Write', args: { path: 'out.txt', content: 'right' } }] },
+      { text: 'ok' },
+      { text: 'ok' },
+    ],
+    { settings: { provider: { profile: 'compact' } } },
+  );
+
+  try {
+    await botA.say('Save 42.50 to price.txt and answer with ONLY the price.');
+    await botB.say('Save right to out.txt.');
+    assert.deepEqual(
+      { conciseFix: botA.told(), staleDraftDelivered: botB.told().includes('Wrote WRONG_VALUE to out.txt.') },
+      { conciseFix: ['$42.50'], staleDraftDelivered: false },
+    );
+  } finally {
+    botA.close();
+    botB.close();
+  }
+});
+
+test('a question asked while going over an answer does not leave that answer standing', async () => {
+  const bot = await botOn(
+    [
+      { calls: [{ name: 'Write', args: { path: 'draft.txt', content: 'v1' } }] },
+      { text: 'The prices are in draft.txt, in dollars.' },
+      {
+        onCheck: true,
+        calls: [{ name: 'AskUser', args: { prompt: 'Keep USD or EUR?', options: [{ label: 'USD' }, { label: 'EUR' }] } }],
+      },
+    ],
+    { settings: { provider: { profile: 'compact' } } },
+  );
+  try {
+    await bot.say('Create draft.txt.');
+    assert.deepEqual(bot.told(), []);
+  } finally {
+    bot.close();
+  }
+});
+
+test('a word from the user during a routine is a turn of its own, and not what the routine found', async () => {
+  let write: () => void = () => {};
+  const model = await scriptedModel([
+    { before: () => write(), calls: [{ name: 'ListFiles', args: {} }] },
+    { text: 'Server status: 200 OK.' },
+    { text: 'Noted: you live in Kyiv now.' },
+  ]);
+  const root = mkdtempSync(join(tmpdir(), 'halo-routine-'));
+  const store = new Store(root);
+  store.saveSettings({ provider: { ...store.getSettings().provider, baseUrl: model.url, model: 'scripted', profile: 'full' } });
+  const agent = store.createAgent({ name: 'Ann' });
+  const runner = new Runner({ store, computer: stubComputer(), memoryDelayMs: 60_000, emit: () => {} });
+  const scheduler = new Scheduler(store, runner, () => {});
+  store.saveRoutine({ id: 'r1', agentId: agent.id, name: 'Server check', prompt: 'Check the server.', triggers: [{ kind: 'interval', everyMinutes: 60 }], enabled: true, continuity: true, createdAt: Date.now() });
+  write = () => void runner.submitUserMessage(agent.id, 'Remember I moved to Kyiv.');
+  try {
+    scheduler.fire('r1', 'clock');
+    for (const end = Date.now() + 5000; model.requests.length < 3 || runner.isBusy(agent.id); ) {
+      assert.ok(Date.now() < end, 'the message was answered');
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(store.getRoutine('r1')?.lastOutput, 'Server status: 200 OK.');
+    assert.deepEqual(runner.memory(agent.id).queued().map((e) => [e.user, e.assistant]), [['Remember I moved to Kyiv.', 'Noted: you live in Kyiv now.']]);
+  } finally {
+    runner.forget(agent.id);
+    model.close();
+    store.flush();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a remark about an answer is told from a short answer', () => {
+  const long = 'I put the price into price.txt, went over it once more and everything in it adds up to $42.50.';
+  for (const remark of ['ok', 'Yes.', 'Так!', 'Yes, everything matches the request.', 'Усе відповідає запиту.', 'The answer is correct as given.']) assert.equal(isRemark(remark, long), true, remark);
+  for (const answer of ['$42.50', 'Не так.', 'The file was not complete.', 'Файл не знайдено.', 'Poland', 'The report is complete except for May.']) assert.equal(isRemark(answer, long), false, answer);
 });

@@ -1,10 +1,11 @@
 // Work that goes on beside the conversation: background workers with a handful of tools, and long commands.
-import { estimateTokens, fitHistory, repairHistory } from './context.ts';
+import { canSee, estimateTokens, fitHistory, repairHistory } from './context.ts';
 import { fenceContent, fenceToolResult } from './fence.ts';
 import { textTokens } from './history.ts';
+import { withPictures } from './pictures.ts';
 import { chat, type ChatMessage } from './provider.ts';
 import { SUBAGENT_TOOLS, subagentSystemPrompt, type SubagentKind, type SubagentRun } from './subagents.ts';
-import { runShell, TOOLS, TOOLS_BY_NAME, type Tool, type ToolContext } from './tools.ts';
+import { runShell, TOOLS, TOOLS_BY_NAME, type Tool, type ToolContext, type ToolResult } from './tools.ts';
 import type { Store } from './store.ts';
 import type { Settings, UsageRow } from './types.ts';
 
@@ -177,7 +178,8 @@ export class Workers {
         if (last) history.push({ role: 'user', content: 'You are out of steps. Write your report now: what you found, what you did not get to.' });
         history = (await fitHistory(provider, history, { fixedTokens, signal })).messages;
         const startedAt = Date.now();
-        const result = await chat(provider, [system, ...repairHistory(history)], last ? [] : tools, () => {}, signal);
+        const sees = history.some((m) => m.images?.length) && (await canSee(provider));
+        const result = await chat(provider, [system, ...repairHistory(history).map((m) => withPictures(m, sees))], last ? [] : tools, () => {}, signal);
         this.host.usage({
           agentId,
           model: result.model ?? provider.model,
@@ -194,13 +196,16 @@ export class Workers {
         if (result.text.trim()) run.report = result.text.trim();
         if (result.toolCalls.length === 0) break;
 
+        const pictures: string[] = [];
         for (const call of result.toolCalls) {
           if (signal.aborted) break;
           run.steps.push(`${call.name} ${JSON.stringify(call.args).slice(0, 90)}`);
           const tool = TOOLS_BY_NAME.get(call.name);
-          const content = tool && allowed.includes(call.name) ? await this.call(ctx, tool, call.args, signal, history) : `${call.name} is not available to you.`;
-          history.push({ role: 'tool', tool_call_id: call.id, name: call.name, content });
+          const { output, imagePath }: ToolResult = tool && allowed.includes(call.name) ? await this.call(ctx, tool, call.args, signal, history) : { output: `${call.name} is not available to you.` };
+          history.push({ role: 'tool', tool_call_id: call.id, name: call.name, content: output });
+          if (imagePath) pictures.push(imagePath);
         }
+        if (pictures.length && (await canSee(provider))) history.push({ role: 'user', content: '[What that looked like. Look before your next step.]', images: pictures });
       }
       if (run.status === 'running') run.status = 'done';
     } catch (error) {
@@ -215,13 +220,14 @@ export class Workers {
     this.host.wake(agentId, `${run.description}\n\n${fenceContent(`task:${run.id}`, run.report || '(no report)')}`, `Background task ${run.id} finished`);
   }
 
-  private async call(ctx: ToolContext, tool: Tool, args: Record<string, unknown>, signal: AbortSignal, history: ChatMessage[]): Promise<string> {
+  private async call(ctx: ToolContext, tool: Tool, args: Record<string, unknown>, signal: AbortSignal, history: ChatMessage[]): Promise<ToolResult> {
     try {
       const gate = await this.host.gate(ctx.agentId, tool, args, signal, history);
-      if (signal.aborted) return 'Stopped.';
-      return fenceToolResult(tool.schema.name, gate.allowed ? (await tool.run(ctx, args)).output : gate.output);
+      if (signal.aborted) return { output: 'Stopped.' };
+      const result = gate.allowed ? await tool.run(ctx, args) : { output: gate.output };
+      return { ...result, output: fenceToolResult(tool.schema.name, result.output) };
     } catch (error) {
-      return `Failed: ${String((error as Error).message)}`;
+      return { output: `Failed: ${String((error as Error).message)}`, isError: true };
     }
   }
 }

@@ -236,7 +236,7 @@ const EXTRACTION_SYSTEM = [
 const LINE = /^(profile|log|note|remove)\s*:\s*(.+)$/i;
 
 /** More than this in one go and a small model starts mixing them up. */
-const EXCHANGES_AT_ONCE = 8;
+export const EXCHANGES_AT_ONCE = 8;
 
 /**
  * Reads what was said since last time for anything worth keeping. Throws when the model cannot be

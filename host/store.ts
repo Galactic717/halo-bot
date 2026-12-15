@@ -274,7 +274,11 @@ export class Store {
     // back out by the next append and recreate the folder this call is deleting.
     for (const key of [...this.llm.keys()]) if (key === id || key.endsWith(`#${id}`)) this.llm.delete(key);
     // Its side of every room it was in: the room stays, the bot's own copy of it does not.
-    for (const channel of this.channels.values()) rmSync(this.llmPath(channel.id, id), { force: true });
+    for (const channel of this.channels.values()) {
+      rmSync(this.llmPath(channel.id, id), { force: true });
+      channel.memberIds = channel.memberIds.filter((member) => member !== id);
+    }
+    this.saveChannels();
     for (const r of [...this.routines.values()]) if (r.agentId === id) this.routines.delete(r.id);
     this.saveRoutines();
     forgetBox(this.boxDir(id));
@@ -335,6 +339,10 @@ export class Store {
         messages.push(line);
       }
     }
+    // Nothing is running in a file. What says so was cut short with the app, and would spin for good.
+    messages.forEach((m, i) => {
+      if (m.toolCalls?.some((c) => c.status === 'running')) messages[i] = { ...m, toolCalls: m.toolCalls.map((c) => (c.status === 'running' ? { ...c, status: 'error', error: 'Halo was closed before it finished.' } : c)) };
+    });
     return { messages, patchLines };
   }
 

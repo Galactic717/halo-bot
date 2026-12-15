@@ -1,3 +1,4 @@
+import { readTrigger } from './triggers.ts';
 import type { Agent, Routine, RoutineTrigger } from './types.ts';
 
 export interface PortableSkill {
@@ -67,13 +68,14 @@ export function parsePortableBot(raw: unknown): PortableBot | null {
 
   const routines = Array.isArray(value.routines)
     ? (value.routines as Record<string, unknown>[])
-        .filter((routine) => typeof routine?.name === 'string' && Array.isArray(routine.triggers) && routine.triggers.length > 0)
+        .filter((routine) => typeof routine?.name === 'string' && Array.isArray(routine.triggers))
         .map((routine) => ({
           name: String(routine.name),
           prompt: String(routine.prompt ?? ''),
-          triggers: routine.triggers as RoutineTrigger[],
+          triggers: (routine.triggers as unknown[]).map(readTrigger).filter((t): t is RoutineTrigger => t !== undefined),
           enabled: routine.enabled !== false,
         }))
+        .filter((routine) => routine.triggers.length > 0)
     : [];
 
   return {

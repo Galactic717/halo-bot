@@ -53,5 +53,18 @@ export function isPromise(text: string): boolean {
 
 /** Whether a bot asked to check its own work found nothing to change. Anything longer is an answer. */
 export function isAllWell(text: string): boolean {
-  return /^\W*(?:ok(?:ay)?|all (?:good|well|done)|yes|correct|гаразд|все (?:гаразд|добре|вірно|правильно)|так)\W*$/iu.test(text.trim());
+  // Letters of any alphabet count as letters: "Не так" is not "Так".
+  return /^[^\p{L}\p{N}]*(?:ok(?:ay)?|all (?:good|well|done)|yes|correct|гаразд|все (?:гаразд|добре|вірно|правильно)|так)[^\p{L}\p{N}]*$/iu.test(text.trim());
+}
+
+const ABOUT_IT = /(?<!\p{L})(?:match|hold|correct|accurate|complete|fine|good|in order|as (?:asked|requested)|збіга|відповіда|правильн|вірн|добре|гаразд|готов|виконан)/iu;
+const HOWEVER = /(?<!\p{L})(?:not|no|wrong|missing|but|except|however|не|ні|але|крім|бракує|помилк\p{L}*)(?!\p{L})|n['’]t(?!\p{L})/iu;
+
+/**
+ * "Yes, everything matches what was asked", said about an answer instead of the answer itself. A short
+ * answer is not one: "$42.50" may be exactly what the long one should have been.
+ */
+export function isRemark(text: string, answer: string): boolean {
+  if (isAllWell(text)) return true;
+  return text.length < answer.length / 2 && !/\p{N}/u.test(text) && ABOUT_IT.test(text) && !HOWEVER.test(text);
 }

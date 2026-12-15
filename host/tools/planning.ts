@@ -45,7 +45,10 @@ export const PLANNING_TOOLS: Tool[] = [
       parameters: { type: 'object', properties: { query: { type: 'string', description: 'A few words it would contain.' } }, required: ['query'] },
     },
     async run(ctx, args) {
-      const found = searchPast(str(args.query), ctx.memory.list(), ctx.store.transcript(ctx.agentId));
+      // In a room, what was said in the room; what was said in private stays there. Asked in private, all of it.
+      const rooms = ctx.conversationId === ctx.agentId ? ctx.store.listChannels().filter((c) => c.memberIds.includes(ctx.agentId)).map((c) => c.id) : [];
+      const said = [...rooms, ctx.conversationId].flatMap((id) => ctx.store.transcript(id)).sort((a, b) => a.createdAt - b.createdAt);
+      const found = searchPast(str(args.query), ctx.memory.list(), said);
       return { output: found || `Nothing about "${str(args.query)}". Try other words for it.` };
     },
   },
