@@ -91,10 +91,13 @@ function loadWindowState(): { width: number; height: number; x?: number; y?: num
   return { width: 1180, height: 820 };
 }
 
+/** The window was maximized last time and has not been on the screen yet. */
+let maximizeLater = false;
+
 function saveWindowState() {
   if (!win || win.isDestroyed()) return;
   const bounds = win.getNormalBounds();
-  writeFileSync(windowStatePath(), JSON.stringify({ ...bounds, maximized: win.isMaximized() }, null, 2), 'utf8');
+  writeFileSync(windowStatePath(), JSON.stringify({ ...bounds, maximized: maximizeLater || win.isMaximized() }, null, 2), 'utf8');
 }
 
 function createWindow() {
@@ -122,7 +125,12 @@ function createWindow() {
     },
   });
 
-  if (state.maximized) win.maximize();
+  // Not at once: maximizing a window also shows it, which put Halo on the screen at every sign-in to Windows.
+  maximizeLater = state.maximized === true;
+  win.once('show', () => {
+    if (maximizeLater) win?.maximize();
+    maximizeLater = false;
+  });
   // Started with Windows, Halo belongs in the tray until it is asked for.
   if (!process.argv.includes('--hidden')) win.once('ready-to-show', () => win?.show());
   win.on('close', (event) => {
@@ -216,7 +224,8 @@ function notify(agent: Agent, message: Message) {
   n.on('click', () => {
     win?.show();
     win?.focus();
-    emit({ type: 'focus', agentId: agent.id });
+    // The room it was said in, when it was a room.
+    emit({ type: 'focus', agentId: message.agentId });
   });
   n.show();
 }
@@ -423,6 +432,7 @@ function registerIpc() {
     runner.forget(id);
     store.deleteAgent(id);
     emit({ type: 'agents', agents: store.listAgents() });
+    emit({ type: 'channels', channels: store.listChannels() });
     emit({ type: 'routines', routines: store.listRoutines() });
   });
 
@@ -1042,19 +1052,26 @@ if (!app.requestSingleInstanceLock()) {
       app.exit(1);
     });
 
+  let leaving = false;
   let letGo = false;
   app.on('before-quit', (event) => {
     quitting = true;
     if (letGo) return;
-    letGo = true;
     // The model server Halo started goes with it, or fourteen gigabytes of video memory stay taken with
     // nothing on the screen to say by whom.
     event.preventDefault();
-    const asked = Promise.allSettled([local?.server.stop(), phone?.stop()]);
-    void Promise.race([asked, new Promise((resolve) => setTimeout(resolve, 6000))]).then(() => app.quit());
+    // Asked a second time while that is still going on: the answer is the same.
+    if (leaving) return;
+    leaving = true;
+    scheduler?.stop();
+    const asked = Promise.allSettled([local?.server.stop(), phone?.stop(), runner?.close()]);
+    void Promise.race([asked, new Promise((resolve) => setTimeout(resolve, 6000))]).then(() => {
+      store?.flush();
+      letGo = true;
+      app.quit();
+    });
     webhooks?.close();
     mcp?.stopAll();
-    scheduler?.stop();
     computer?.dispose();
     store?.flush();
   });

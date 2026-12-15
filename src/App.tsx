@@ -206,9 +206,8 @@ export function App() {
   useEffect(() => void window.halo.reportUnread(unread), [unread]);
 
   const computerOpen = screen === 'chat' && computer.visible && computer.agentId === activeId;
-  // The bot's page is a native view above this one: it has to be told when something is drawn over it.
-  const covered = Boolean(overlay || file);
-  useEffect(() => void window.halo.computerSuspend(covered), [covered]);
+  // Dialogs say for themselves when they cover the bot's page. After a reload there are none.
+  useEffect(() => void window.halo.computerSuspend(false), []);
   useEffect(() => {
     if (computer.visible && !computerOpen) void window.halo.computerHide();
   }, [computer.visible, computerOpen]);

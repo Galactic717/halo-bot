@@ -13,6 +13,7 @@ export class Phone {
   private bridge: TelegramBridge | null = null;
   private status: PhoneStatus = { state: 'off' };
   private token = '';
+  private closed = false;
   private store: Store;
   private runner: () => Runner;
   private emit: (event: HaloEvent) => void;
@@ -41,18 +42,24 @@ export class Phone {
   private async change() {
     const { enabled, token } = this.store.getSettings().telegram;
     const wanted = enabled ? token.trim() : '';
-    if (wanted === this.token) return;
-    await this.stop();
+    if (wanted === this.token || this.closed) return;
+    await this.drop();
+    if (this.closed) return;
     this.token = wanted;
     if (!wanted) return this.show({ state: 'off' });
 
     const { store } = this;
     const runner = this.runner();
     const statePath = join(store.root, 'telegram.json');
+    // The first part of a token is the bot's own number. Who is paired with one bot is not with another.
+    const bot = wanted.split(':')[0]!;
     this.bridge = new TelegramBridge({
       token: wanted,
-      load: () => readJson<TelegramState>(statePath, {}),
-      save: (state) => writeJson(statePath, state),
+      load: () => {
+        const { bot: of, ...state } = readJson<TelegramState & { bot?: string }>(statePath, {});
+        return of === bot ? state : {};
+      },
+      save: (state) => writeJson(statePath, { ...state, bot }),
       onStatus: (status) => this.show(status),
       port: {
         bots: () => store.listAgents().filter((a) => !a.hidden).map(({ id, name, status }) => ({ id, name, status })),
@@ -70,7 +77,13 @@ export class Phone {
     this.bridge.start();
   }
 
-  async stop() {
+  /** For good, when Halo quits: after whatever change is under way, and with none to follow. */
+  stop(): Promise<void> {
+    this.closed = true;
+    return this.turn.then(() => this.drop());
+  }
+
+  private async drop() {
     const { bridge } = this;
     this.bridge = null;
     this.token = '';

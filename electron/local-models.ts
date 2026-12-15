@@ -18,13 +18,13 @@ export class LocalModelControl {
   readonly server: LocalServer;
   private store: Store;
   private emit: (event: HaloEvent) => void;
-  /** Called once Halo talks to the server the user started. */
-  private onReady: () => void;
+  /** Called when the server comes up and when it goes away, so nothing is sent to one that is gone. */
+  private onChange: () => void;
 
-  constructor(store: Store, emit: (event: HaloEvent) => void, onReady: () => void) {
+  constructor(store: Store, emit: (event: HaloEvent) => void, onChange: () => void) {
     this.store = store;
     this.emit = emit;
-    this.onReady = onReady;
+    this.onChange = onChange;
     this.server = new LocalServer({ onChange: (state) => this.changed(state) });
   }
 
@@ -39,17 +39,20 @@ export class LocalModelControl {
   private changed(state: ServerState) {
     this.emit({ type: 'local', state });
     if (state.state === 'ready') void this.connect(state.baseUrl, state.launcher.alias ?? '');
+    else if (state.state === 'stopped' || state.state === 'error') this.onChange();
   }
 
   /** Points Halo at the server that just came up: its address, and the name it serves its model under. */
   private async connect(baseUrl: string, alias: string) {
     forgetServerInfo();
-    const { provider } = this.store.getSettings();
     // The key belongs to whichever service was set before, and has no business going to another one.
-    const local = { ...provider, baseUrl, apiKey: '' };
-    const models = await listModels(local).catch((): string[] => []);
-    this.save({ provider: { ...local, model: models.includes(alias) ? alias : (models[0] ?? alias) } });
-    this.onReady();
+    const before = this.store.getSettings().provider;
+    const models = await listModels({ ...before, baseUrl, apiKey: '' }).catch((): string[] => []);
+    const [now, server] = [this.store.getSettings().provider, this.server.state()];
+    // Stopped meanwhile, or the user has picked something else: that is the newer word.
+    if (server.state !== 'ready' || server.baseUrl !== baseUrl || now.baseUrl !== before.baseUrl || now.model !== before.model) return;
+    this.save({ provider: { ...now, baseUrl, apiKey: '', model: models.includes(alias) ? alias : (models[0] ?? alias) } });
+    this.onChange();
   }
 
   async view(): Promise<LocalModels> {

@@ -40,8 +40,10 @@ export function Setup({ settings, onSave, onDone }: SetupProps) {
   const [found, setFound] = useState<Candidate[]>([]);
   const [choice, setChoice] = useState<{ baseUrl: string; apiKey: string; model: string } | null>(null);
   const [manual, setManual] = useState({ baseUrl: '', apiKey: '', model: '' });
-  /** What the hosted service says it has. A name written into Halo is out of date by the next release. */
-  const [offered, setOffered] = useState<string[]>([]);
+  /** What a hosted service says it has. A name written into Halo is out of date by the next release. */
+  const [answer, setAnswer] = useState<{ from: string; models: string[]; error?: string }>({ from: '', models: [] });
+  // Another service's list, or its complaint about the key, says nothing about this one.
+  const { models: offered, error: refused } = answer.from === manual.baseUrl ? answer : { models: [], error: '' };
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<string>('');
 
@@ -49,7 +51,8 @@ export function Setup({ settings, onSave, onDone }: SetupProps) {
     setScanning(true);
     // A launcher's port counts too: the model may have been started from its own window.
     const { launchers } = await window.halo.localModels();
-    const ports = [...new Set(launchers.map((l) => l.port))].map((port) => ({ label: 'llama.cpp', baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: '' }));
+    const known = new Set(KNOWN.map((server) => Number(new URL(server.baseUrl).port)));
+    const ports = [...new Set(launchers.map((l) => l.port))].filter((port) => !known.has(port)).map((port) => ({ label: 'llama.cpp', baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: '' }));
     const asked = await Promise.all(
       [...KNOWN, ...ports].map(async (server): Promise<Candidate[]> => {
         const models = await window.halo.probeProvider(server.baseUrl, server.apiKey);
@@ -169,7 +172,10 @@ export function Setup({ settings, onSave, onDone }: SetupProps) {
               className="btn"
               data-variant={manual.baseUrl === server.baseUrl ? 'primary' : undefined}
               // Clicked again it closes, and the model found on this computer is the choice again.
-              onClick={() => setManual(manual.baseUrl === server.baseUrl ? { baseUrl: '', apiKey: '', model: '' } : { baseUrl: server.baseUrl, apiKey: '', model: '' })}
+              onClick={() => {
+                setTestResult('');
+                setManual(manual.baseUrl === server.baseUrl ? { baseUrl: '', apiKey: '', model: '' } : { baseUrl: server.baseUrl, apiKey: '', model: '' });
+              }}
             >
               {server.label}
             </button>
@@ -191,7 +197,7 @@ export function Setup({ settings, onSave, onDone }: SetupProps) {
                 placeholder="paste your key"
                 onChange={(e) => setManual({ ...manual, apiKey: e.target.value })}
                 onBlur={() => {
-                  if (manual.apiKey.trim()) void window.halo.probeProvider(manual.baseUrl, manual.apiKey.trim()).then((list) => (Array.isArray(list) ? setOffered(list) : setTestResult(list.error)));
+                  if (manual.apiKey.trim()) void window.halo.probeProvider(manual.baseUrl, manual.apiKey.trim()).then((list) => setAnswer({ from: manual.baseUrl, ...(Array.isArray(list) ? { models: list } : { models: [], error: list.error }) }));
                 }}
               />
             </div>
@@ -213,7 +219,7 @@ export function Setup({ settings, onSave, onDone }: SetupProps) {
           </div>
         )}
 
-        {testResult && <p className="setup__error">{testResult}</p>}
+        {(testResult || refused) && <p className="setup__error">{testResult || refused}</p>}
 
         <div className="setup__actions">
           <button

@@ -7,6 +7,19 @@ export function Switch({ on, label, disabled, onChange }: { on: boolean; label: 
 
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex="0"]';
 
+let dialogs = 0;
+let covered = false;
+/** A bot's page is a native view above this one: it has to be told when something is drawn over it. */
+function dialogCount(change: 1 | -1) {
+  dialogs += change;
+  // Asked once the window has settled: one dialog giving way to another is not a moment without any.
+  queueMicrotask(() => {
+    if (covered === dialogs > 0) return;
+    covered = dialogs > 0;
+    void window.halo.computerSuspend(covered);
+  });
+}
+
 /** A dialog over the window: Escape closes it, Tab stays in it, and focus goes back to where it was. */
 export function Dialog({ label, className = '', onClose, children }: { label: string; className?: string; onClose: () => void; children: ReactNode }) {
   const panel = useRef<HTMLDivElement>(null);
@@ -33,7 +46,9 @@ export function Dialog({ label, className = '', onClose, children }: { label: st
       }
     };
     document.addEventListener('keydown', onKey);
+    dialogCount(1);
     return () => {
+      dialogCount(-1);
       document.removeEventListener('keydown', onKey);
       before?.focus?.();
     };

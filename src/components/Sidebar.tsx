@@ -159,7 +159,7 @@ export function Sidebar({
       conversation={agent}
       selected={agent.id === activeId}
       unread={(unread[agent.id] ?? 0) > 0}
-      approval={approvals.find((a) => a.agentId === agent.id)}
+      approval={approvals.find((a) => a.agentId === agent.id && !a.channelId)}
       faces={[agent]}
       onSelect={() => onSelect(agent.id)}
       onMenu={openMenu(agent)}

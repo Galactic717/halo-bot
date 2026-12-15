@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Agent, BoxFile, BoxFileBody } from '../../host/types';
 import { CloseIcon, FileIcon, FolderIcon } from './Icons';
-import { Markdown } from './Markdown';
+import { Markdown, Speaker } from './Markdown';
 import { Dialog, fileSize, when } from './ui';
 
 /** What this bot has made, newest first. */
@@ -97,7 +97,7 @@ export function FileViewer({ agentId, path, onClose }: { agentId: string; path: 
             </tbody>
           </table>
         )}
-        {body?.kind === 'text' && !rows && (ext === 'md' ? <div className="viewer__doc"><Markdown text={body.text} /></div> : <pre>{body.text}</pre>)}
+        {body?.kind === 'text' && !rows && (ext === 'md' ? <div className="viewer__doc"><Speaker.Provider value={agentId}><Markdown text={body.text} /></Speaker.Provider></div> : <pre>{body.text}</pre>)}
         {body?.kind === 'text' && body.cut && <p className="empty-note">Only the beginning is shown.</p>}
       </div>
     </Dialog>
