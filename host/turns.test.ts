@@ -569,3 +569,50 @@ test('a remark about an answer is told from a short answer', () => {
   for (const remark of ['ok', 'Yes.', 'Так!', 'Yes, everything matches the request.', 'Усе відповідає запиту.', 'The answer is correct as given.']) assert.equal(isRemark(remark, long), true, remark);
   for (const answer of ['$42.50', 'Не так.', 'The file was not complete.', 'Файл не знайдено.', 'Poland', 'The report is complete except for May.']) assert.equal(isRemark(answer, long), false, answer);
 });
+
+test('a short question that was looked up is answered without going over it', async () => {
+  const bot = await botOn([{ calls: [{ name: 'Read', args: { path: 'prices.txt' } }] }, { text: 'A lamp is 40 EUR.' }], { settings: { provider: { profile: 'compact' } } });
+  writeFileSync(join(bot.store.boxDir(bot.agent.id), 'prices.txt'), 'lamp 40\n');
+  await bot.say('What does a lamp cost?');
+  assert.deepEqual([bot.told(), bot.model.checks.length], [['A lamp is 40 EUR.'], 0]);
+  bot.close();
+});
+
+test('a file the bot was shown and never opened is named to it, and looking at it costs no second answer', async () => {
+  const bot = await botOn(
+    [
+      { calls: [{ name: 'ListFiles', args: {} }] },
+      { calls: [{ name: 'Read', args: { path: 'plan.md' } }] },
+      { text: 'The budget is 48,000 EUR.' },
+      { onCheck: true, calls: [{ name: 'Read', args: { path: 'minutes.md' } }] },
+      { onCheck: true, text: 'ok' },
+      { text: 'Fine.' },
+    ],
+    { settings: { provider: { profile: 'compact' } } },
+  );
+  const box = bot.store.boxDir(bot.agent.id);
+  writeFileSync(join(box, 'plan.md'), 'Budget: 48,000 EUR\n');
+  writeFileSync(join(box, 'minutes.md'), 'Nothing about money.\n');
+  await bot.say('What is the budget?');
+  assert.match(lastOf(bot.model.checks[0]), /never opened them: minutes\.md\./);
+  assert.deepEqual(bot.told(), ['The budget is 48,000 EUR.']);
+  assert.equal(bot.store.llmHistory(bot.agent.id).some((m) => String(m.content).includes('Before this goes out')), false, 'the question about it is not left in the way');
+  bot.close();
+});
+
+test('a command that changed a file while the answer was gone over makes it an old answer', async () => {
+  const bot = await botOn(
+    [
+      { calls: [{ name: 'Write', args: { path: 'total.txt', content: '41' } }] },
+      { text: 'The total is 41.' },
+      { onCheck: true, calls: [{ name: 'Write', args: { path: 'total.txt', content: '42' } }] },
+      { text: 'ok' },
+      { text: 'The total is 42.' },
+    ],
+    { settings: { provider: { profile: 'compact' } } },
+  );
+  await bot.say('Write the total to total.txt.');
+  assert.deepEqual(bot.told(), ['The total is 42.']);
+  bot.close();
+});
+

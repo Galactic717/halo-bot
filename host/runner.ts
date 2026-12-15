@@ -9,6 +9,7 @@ import { canSee, estimateTokens, fitHistory, helperOf, repairHistory } from './c
 import { isAllWell, isEcho, isNothingNew, isPromise, isRemark } from './delivery.ts';
 import { fenceContent, fenceToolResult } from './fence.ts';
 import { isSummary, textTokens } from './history.ts';
+import { boxState, neverOpened } from './leftovers.ts';
 import { log } from './log.ts';
 import { McpManager } from './mcp.ts';
 import { EXCHANGES_AT_ONCE, extractMemories, MemoryStore } from './memory.ts';
@@ -68,6 +69,14 @@ interface Turn {
   draft: string;
   /** Going over it has not touched anything, so it is still true. */
   draftHolds: boolean;
+  /** Its box when the turn began, and when the answer was held back. */
+  boxBefore: string;
+  boxDrafted: string;
+  /** Something was done that cannot be seen in the box: a button pressed, a file written to the computer. */
+  acted: boolean;
+  /** What listings and commands printed, and what calls were about: which files it saw and which it opened. */
+  shown: string;
+  used: string;
   /** The same call with the same answer, how often in a row. */
   repeat: { signature: string; count: number };
   /** Calls in a row, give or take, that did not work. */
@@ -485,6 +494,11 @@ export class Runner implements RunnerPort {
       request: item.kind === 'user' || item.done ? item.text : '',
       draft: '',
       draftHolds: true,
+      boxBefore: boxState(this.store.boxDir(agentId)),
+      boxDrafted: '',
+      acted: false,
+      shown: '',
+      used: '',
       repeat: { signature: '', count: 0 },
       misses: 0,
     };
@@ -529,12 +543,16 @@ export class Runner implements RunnerPort {
       if (signal.aborted) return this.stopped(turn);
       const said = result.text.trim();
       const { draft } = turn;
-      if (draft && result.toolCalls.length > 0) turn.draftHolds = false;
+      // Looking again changes nothing. Doing something does, and so does a command that wrote a file.
+      if (draft && result.toolCalls.some((c) => !onlyLooks(c))) turn.draftHolds = false;
+      if (draft && turn.draftHolds && boxState(this.store.boxDir(turn.agent.id)) !== turn.boxDrafted) turn.draftHolds = false;
       if (draft && result.toolCalls.length === 0 && (!said || isAllWell(said))) {
         if (turn.draftHolds) {
           // Nothing to change: the answer goes out as it was, and the question about it leaves the history,
           // where it would only be in the way.
-          this.store.replaceLlmHistory(turn.historyId, this.store.llmHistory(turn.historyId, turn.historySuffix).slice(0, -1), turn.historySuffix);
+          const history = this.store.llmHistory(turn.historyId, turn.historySuffix);
+          const asked = history.findLastIndex((m) => m.role === 'user' && String(m.content).startsWith(CHECK_OPENS));
+          if (asked > 0) this.store.replaceLlmHistory(turn.historyId, history.slice(0, asked), turn.historySuffix);
           this.deliver(turn, draft);
           return this.finished(turn);
         }
@@ -577,9 +595,7 @@ export class Runner implements RunnerPort {
         // On the last step there is no going over it any more; an answer unchecked beats none.
         if (turn.worked && !checked && turn.request && step + 1 < maxSteps) {
           checked = true;
-          turn.draft = text;
-          this.askToCheck(turn);
-          continue;
+          if (this.askToCheck(turn, text)) continue;
         }
         this.deliver(turn, text);
         return this.finished(turn);
@@ -594,6 +610,9 @@ export class Runner implements RunnerPort {
         this.store.appendLlm(turn.historyId, { role: 'tool', tool_call_id: call.id, name: call.name, content }, turn.historySuffix);
         if (imagePath) pictures.push(imagePath);
         if (!TALKING.has(realName(call))) turn.unreported = turn.worked = true;
+        if (!onlyLooks(call)) turn.acted = true;
+        if (call.name === 'ListFiles' || call.name === 'Shell') turn.shown = (turn.shown + output).slice(-40_000);
+        if (call.name !== 'ListFiles') turn.used = `${turn.used} ${Object.values(call.args).join(' ')}`.slice(-40_000);
       }
       // After the whole batch: a picture between two results breaks the order strict servers insist on.
       if (pictures.length && (await canSee(providerFor(provider, turn.agent)))) {
@@ -765,18 +784,34 @@ export class Runner implements RunnerPort {
    * By the end of a job the request is the oldest thing in a small model's window, and what it forgets is
    * a part of it: the order, the decimals, the third of three things. Told in the prompt to check its
    * work, it agreed and forgot that too. Shown the request again at the end, it finds what is missing.
+   *
+   * A short question that was looked up and answered has nothing in it to forget, and a bot asked to go
+   * over one looked everything up again: 5 s became 40. So only when something was made or done, the
+   * request is long, or there is a file it was shown and never opened.
    */
-  private askToCheck(turn: Turn) {
-    this.appendNote(
-      turn,
-      [
-        'Before this goes out, hold it against the request, word for word:',
-        `----\n${turn.request.trim().slice(0, 4000)}\n----`,
-        'Part by part: is it all done, and exactly as asked: every condition, the format, the order, the names? Is there a file, a page or a result you saw that bears on this and never opened?',
-        'If something is missing or wrong, put it right now with your tools and then give the whole answer again. If all of it holds, answer with exactly: ok',
-      ].join('\n'),
+  private askToCheck(turn: Turn, answer: string): boolean {
+    const box = this.store.boxDir(turn.agent.id);
+    const unopened = neverOpened(box, turn.shown, turn.used);
+    if (!turn.acted && unopened.length === 0 && turn.request.trim().length <= SHORT_REQUEST && boxState(box) === turn.boxBefore) return false;
+    turn.draft = answer;
+    turn.boxDrafted = boxState(box);
+    this.store.appendLlm(
+      turn.historyId,
+      {
+        role: 'user',
+        content: [
+          `${CHECK_OPENS}, hold it against the request, word for word:`,
+          `----\n${turn.request.trim().slice(0, 4000)}\n----`,
+          'Part by part: is it all done, and exactly as asked: every condition, the format, the order, the names?',
+          unopened.length ? `You were shown these and never opened them: ${unopened.join(', ')}. Can any of them change the answer? Open it if so.` : 'Is there a page or a result you saw that bears on this and never opened?',
+          'What you have already seen is still so; do not look it up again.',
+          'If something is missing or wrong, put it right now with your tools and then give the whole answer again. If all of it holds, answer with exactly: ok',
+        ].join('\n'),
+      },
+      turn.historySuffix,
     );
     this.refreshStatus(turn.agent.id, 'Going over the result');
+    return true;
   }
 
   private prepareResume(turn: Turn) {
@@ -1417,6 +1452,19 @@ export class Runner implements RunnerPort {
 }
 
 /** Tools that talk rather than work. */
+const CHECK_OPENS = '[Halo] Before this goes out';
+/** A request this short fits in the head of a small model until the end of the job. */
+const SHORT_REQUEST = 200;
+
+const LOOKS = new Set(['Read', 'ListFiles', 'Shell', 'WebFetch', 'WebSearch', 'SearchMemory', 'TodoWrite', 'FindTool', 'ReadSkill', 'SelfCheck', 'Screenshot', 'SendMessage', 'ReactToMessage']);
+const BROWSER_LOOKS = new Set(['navigate', 'snapshot', 'read', 'look', 'scroll', 'back', 'hover', 'screenshot']);
+
+/** Whether a call leaves things as they were. A command may not; what it did is read off the box. */
+function onlyLooks(call: { name: string; args: Record<string, unknown> }): boolean {
+  const name = realName(call);
+  return LOOKS.has(name) || (name === 'Browser' && BROWSER_LOOKS.has(String(call.args.action)));
+}
+
 const TALKING = new Set(['SendMessage', 'ReactToMessage', 'AskUser', 'HandOverComputer']);
 
 /** Surfaces worth a model review; reading a page or listing files is not one of them. */
