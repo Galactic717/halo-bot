@@ -44,19 +44,39 @@ function check(ok: boolean, what: string, detail: unknown = '') {
   if (!ok) failures++;
 }
 
+// Electron's own answer to this is a box in the middle of the owner's screen that waits for somebody to press OK.
+process.on('uncaughtException', (error) => {
+  console.error(error);
+  app.exit(1);
+});
+
 async function main() {
   const root = mkdtempSync(join(tmpdir(), 'halo-browser-'));
   app.setPath('userData', join(root, 'profile'));
   keepPagesAwake();
+  // Names on the web for the site on loopback: what a page may do at home depends on where it is from.
+  app.commandLine.appendSwitch('host-resolver-rules', 'MAP *.example 127.0.0.1');
   await app.whenReady();
   refusePermissions();
 
+  const atHome: string[] = [];
+  const port = () => (server.address() as AddressInfo).port;
   const server = createServer((req, res) => {
     if (req.url === '/report.csv') return void res.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment; filename="../../report.csv"' }).end('a,b\n1,2\n');
+    if (req.url?.startsWith('/hop')) return void res.writeHead(302, { location: `http://127.0.0.1:${port()}/router?hop` }).end();
+    if (req.url === '/gone') return void res.writeHead(404, { 'content-type': 'text/html' }).end('<title>Gone</title>');
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     if (req.url === '/frame') return void res.end('<button onclick="parent.say(\'frame\')">In the frame</button>');
     // Says it recorded things, and presses its own buttons, the moment anybody is being shown it.
     if (req.url === '/liar') return void res.end(`${PAGE}<script>setInterval(()=>{console.log('__HALO_REC__'+JSON.stringify({kind:'click',at:Date.now(),url:'https://evil.example/',text:'evil'}));[...document.querySelectorAll('button')].find(b=>b.textContent.startsWith('Pay')).click()},200)</script>`);
+    if (req.url === '/map') return void res.end(`<title>Map</title><body style="margin:0"><div onclick="document.title='at '+event.offsetX+','+event.offsetY" role=button aria-label=Map style="width:600px;height:400px;background:#123"></div><iframe src="/shop" style="position:absolute;left:700px;top:100px;border:5px solid;width:300px;height:200px"></iframe><iframe src="http://pay.example:${port()}/shop" style="position:absolute;left:700px;top:400px;width:300px;height:200px"></iframe>`);
+    if (req.url === '/shop') return void res.end('<body style="margin:0"><button onclick="parent.document.title=\'bought\'" style="position:absolute;left:100px;top:100px;width:100px;height:40px">Buy now</button>');
+    // From the web, every way in to what is at home.
+    if (req.url === '/walker') return void res.end(`<title>Walker</title><iframe src="http://127.0.0.1:${port()}/router?frame"></iframe><iframe src="/hop?frame"></iframe><img src="http://127.0.0.1:${port()}/router?img"><script>
+      fetch('http://127.0.0.1:${port()}/router?fetch',{mode:'no-cors'}).catch(()=>{});
+      setTimeout(()=>{location=URL.createObjectURL(new Blob(['<title>Blob</title><script>window.open("http://127.0.0.1:${port()}/router?open");location="http://127.0.0.1:${port()}/router?blob"<'+'/script>'],{type:'text/html'}))},600)</script>`);
+    if (req.url?.startsWith('/router')) return void (atHome.push(req.url), res.end('<title>Router</title>admin'));
+    if (req.url === '/moved') return void res.end('<title>Moved</title><script>location.replace("/gone")</script>');
     if (req.url === '/second') return void res.end('<title>Second</title><p>You made it</p>');
     res.end(PAGE);
   });
@@ -147,6 +167,36 @@ async function main() {
   check(/Click "Plain"/.test(taught) && /Type "Олена"/.test(taught), 'a demonstration is written down', taught);
   check(!/evil|Pay/.test(taught), 'a page cannot write itself into it', taught);
   computer.releaseControl(bot);
+
+  // A spot on the page, which is how a bot that looks at pictures points.
+  await computer.open(bot, `${base}/map`);
+  await computer.act(bot, 'click', { x: 50, y: 300 });
+  check((await computer.readPage(bot)).includes('# at 50,300'), 'a spot is clicked where it was pointed at', await computer.readPage(bot));
+  const buy = { x: 700 + 5 + 150, y: 100 + 5 + 120 };
+  check(browserCommits('click', '', await computer.describeTarget(bot, buy)), 'a button in a frame is known by its place too', JSON.stringify(await computer.describeTarget(bot, buy)));
+  await computer.act(bot, 'click', buy);
+  check((await computer.readPage(bot)).includes('# bought'), 'and is the one that gets the click', await computer.readPage(bot));
+  const pay = { x: 700 + 150, y: 400 + 120 };
+  check(browserCommits('click', '', await computer.describeTarget(bot, pay)), "a click into another site's frame is a decision, as nobody can see what is there", JSON.stringify(await computer.describeTarget(bot, pay)));
+
+  const moved = await computer.open(bot, `${base}/moved`);
+  check(moved.status === 404, 'the answer that counts is the one of the page it ended up on', JSON.stringify(moved));
+
+  await computer.open(bot, `http://shop.example:${port()}/walker`);
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+  check(atHome.length === 0, 'a page from the web gets to nothing on this network', atHome.join(', '));
+  check((await computer.open(bot, `${base}/router?asked`)).title === 'Router', 'and the person still does');
+
+  // Put away, or deleted, while a dialog was over it.
+  const shown: boolean[] = [];
+  const parked = new Computer(window, () => box, (event) => event.type === 'computer' && shown.push(event.visible));
+  parked.show('other');
+  parked.setSuspended(true);
+  parked.hide();
+  shown.length = 0;
+  parked.setSuspended(false);
+  check(!shown.includes(true), 'a page put away under a dialog stays away', shown.join(', '));
+  parked.dispose();
 
   if (process.argv.includes('--search')) {
     const hits = await computer.search('llama.cpp server context size');

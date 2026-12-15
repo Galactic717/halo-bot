@@ -151,11 +151,22 @@ export class Computer implements ComputerPort {
     view.setBackgroundColor('#111111');
     /** The address being loaded, before any redirect. */
     let asked = '';
-    /** A page on the web sending the bot to the user's router or a local service is never a link it meant to follow. */
+    /**
+     * A page on the web sending the bot to the user's router or a local service is never a link it meant to
+     * follow. A page made by another page (`blob:`) is judged as the one that made it, and one of unknown
+     * origin as the web.
+     */
     const walksHome = (to: string, from = view.webContents.getURL()) => {
-      const [there, here] = [URL.parse(to), URL.parse(from)];
-      return Boolean(there && here && /^https?:$/.test(there.protocol) && /^https?:$/.test(here.protocol) && isPrivateHost(there.hostname) && !isPrivateHost(here.hostname));
+      const there = URL.parse(to);
+      if (!there || !/^(?:https?|wss?):$/.test(there.protocol) || !isPrivateHost(there.hostname)) return false;
+      const here = URL.parse(URL.parse(from)?.origin ?? '');
+      return !here || !isPrivateHost(here.hostname);
     };
+    // What a page loads for itself counts too: a frame, a picture or a request to the router from a page on the web.
+    view.webContents.session.webRequest.onBeforeRequest((details, answer) => {
+      const from = details.frame?.top?.origin ?? (details.webContents?.getURL() || details.referrer);
+      answer({ cancel: details.resourceType !== 'mainFrame' && walksHome(details.url, from) });
+    });
     view.webContents.setWindowOpenHandler(({ url }) => {
       // A new tab opens in place, and only the web does: a page must not walk the bot into file:.
       if (webUrl(url) && /^https?:/i.test(url) && !walksHome(url)) void view.webContents.loadURL(url).catch(() => {});
@@ -167,7 +178,7 @@ export class Computer implements ComputerPort {
     });
     // A redirect is how an address on the web becomes one at home after somebody has looked at it.
     view.webContents.on('will-redirect', (event) => {
-      if (walksHome(event.url, asked)) event.preventDefault();
+      if (event.isMainFrame && walksHome(event.url, asked)) event.preventDefault();
     });
     view.webContents.on('did-start-navigation', (event) => {
       if (event.isMainFrame && !event.isSameDocument) asked = event.url;
@@ -394,6 +405,8 @@ export class Computer implements ComputerPort {
   }
 
   hide() {
+    // Put away while something was drawn over it: it must not come back when that closes.
+    if (this.resumeState?.kind === 'full') this.resumeState = null;
     const id = this.visibleAgentId;
     if (!id) return;
     const s = this.screens.get(id);
@@ -605,15 +618,16 @@ export class Computer implements ComputerPort {
     const answered = (_event: unknown, _url: string, code: number) => void (status = code);
     contents.on('did-navigate', answered);
     try {
-      await contents.loadURL(target.href);
-    } catch (error) {
-      // Aborted means another page or a download took its place, which is not a failure.
-      const message = String((error as Error).message ?? error);
-      if (!message.includes('ERR_ABORTED')) throw new Error(`${target.host} could not be opened: ${/ERR_[A-Z_]+/.exec(message)?.[0] ?? message}`, { cause: error });
+      await contents.loadURL(target.href).catch((error: unknown) => {
+        // Aborted means another page or a download took its place, which is not a failure.
+        const message = String((error as Error).message ?? error);
+        if (!message.includes('ERR_ABORTED')) throw new Error(`${target.host} could not be opened: ${/ERR_[A-Z_]+/.exec(message)?.[0] ?? message}`, { cause: error });
+      });
+      // The page can send the bot on to another one by itself, and that one's answer is the one that counts.
+      await this.settle(agentId);
     } finally {
       contents.off('did-navigate', answered);
     }
-    await this.settle(agentId);
     return { url: contents.getURL(), title: contents.getTitle(), ...(status > 0 ? { status } : {}) };
   }
 
@@ -855,6 +869,7 @@ export class Computer implements ComputerPort {
     }
     this.looked.delete(agentId);
     this.control.delete(agentId);
+    if (this.resumeState?.agentId === agentId) this.resumeState = null;
     if (this.visibleAgentId === agentId) this.visibleAgentId = null;
     if (this.previewAgentId === agentId) {
       this.previewAgentId = null;

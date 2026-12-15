@@ -85,6 +85,8 @@ export function nameCommits(role: string, name: string): boolean {
 /** Whether this browser action is the one that cannot be taken back. */
 export function browserCommits(action: string, key: string, control: PageControl | undefined): boolean {
   if (!control) return false;
+  // A frame of another site keeps its inside to itself, and that is where card forms live.
+  if (control.role === 'frame') return true;
   if (action === 'click') return nameCommits(control.role, control.name);
   // Ctrl+Enter is how half the composers on the web send.
   if (action === 'press' && /(?:^|\+)(?:enter|return|space| )$/i.test(key)) {

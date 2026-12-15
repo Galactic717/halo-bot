@@ -130,8 +130,8 @@ function install() {
       let y = 0;
       for (let frame = el.ownerDocument.defaultView?.frameElement; frame; frame = frame.ownerDocument.defaultView?.frameElement) {
         const box = frame.getBoundingClientRect();
-        x += box.left;
-        y += box.top;
+        x += box.left + frame.clientLeft;
+        y += box.top + frame.clientTop;
       }
       return { x, y };
     },
@@ -143,8 +143,18 @@ function install() {
       }
       if (x !== undefined && y !== undefined) {
         let el = document.elementFromPoint(x, y);
-        while (el?.shadowRoot) {
-          const inner = el.shadowRoot.elementFromPoint(x, y);
+        for (;;) {
+          // Into open shadow roots and frames of the same site, like everything else here.
+          let inner = el?.shadowRoot?.elementFromPoint(x, y);
+          if (el?.tagName === 'IFRAME') {
+            try {
+              const doc = (el as HTMLIFrameElement).contentDocument;
+              const at = doc?.documentElement ? kit.origin(doc.documentElement) : undefined;
+              inner = at && doc?.elementFromPoint(x - at.x, y - at.y);
+            } catch {
+              /* a frame of another site */
+            }
+          }
           if (!inner || inner === el) break;
           el = inner;
         }
@@ -209,7 +219,7 @@ export function describeControl(target: { ref?: string; selector?: string; x?: n
   const form = el.closest('form');
   const submit = form?.querySelector('button[type=submit], input[type=submit], button:not([type])');
   const hint = `${el.getAttribute('placeholder') ?? ''} ${el.getAttribute('aria-label') ?? ''}`;
-  const role = halo.role(el);
+  const role = el.tagName === 'IFRAME' ? 'frame' : halo.role(el);
   return {
     role,
     name: halo.name(el).slice(0, 120),
@@ -224,16 +234,20 @@ export function locate(target: { ref?: string; selector?: string; x?: number; y?
   const { halo } = globalThis as unknown as { halo: Kit };
   const el = halo.find(target);
   if (!el) return null;
-  el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+  const spot = target.x !== undefined && target.y !== undefined ? { x: target.x, y: target.y } : undefined;
+  // A spot on the page is where it is now: scrolling would put something else there.
+  if (!spot) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
   const box = el.getBoundingClientRect();
-  const inside = { x: Math.min(box.left + box.width / 2, innerWidth - 1), y: Math.min(box.top + box.height / 2, innerHeight - 1) };
+  const origin = halo.origin(el);
+  const inside = spot
+    ? { x: spot.x - origin.x, y: spot.y - origin.y }
+    : { x: Math.min(box.left + box.width / 2, innerWidth - 1), y: Math.min(box.top + box.height / 2, innerHeight - 1) };
   let top = el.ownerDocument.elementFromPoint(inside.x, inside.y);
   while (top?.shadowRoot && top !== el) {
     const inner = top.shadowRoot.elementFromPoint(inside.x, inside.y);
     if (!inner || inner === top) break;
     top = inner;
   }
-  const origin = halo.origin(el);
   const label = (el as HTMLInputElement).labels?.[0];
   const type = (el.getAttribute('type') ?? 'text').toLowerCase();
   const typing = el.tagName === 'TEXTAREA' || (el as HTMLElement).isContentEditable || (el.tagName === 'INPUT' && !['checkbox', 'radio', 'submit', 'button', 'reset', 'image', 'file', 'range', 'color'].includes(type));
