@@ -1,8 +1,10 @@
 // The failure-reason vocabulary and retry policy are adapted from Hermes Agent (MIT, (c) 2025 Nous
 // Research). See NOTICE.
 import type { Settings } from './types.ts';
-import { omit } from './omit.ts';
+import { log } from './log.ts';
 import { isPrivateHost } from './net.ts';
+import { omit } from './omit.ts';
+import { watchRunaway } from './runaway.ts';
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
@@ -135,6 +137,13 @@ export class ProviderError extends Error {
     super(message);
     this.status = status;
     this.reason = classifyProviderError(this);
+  }
+}
+
+/** The model was going round in circles and was cut off. */
+class Runaway extends ProviderError {
+  constructor() {
+    super('the model kept going round in circles and was stopped');
   }
 }
 
@@ -283,6 +292,7 @@ export async function chat(
    */
   let current = settings;
   let fallbacks = (settings.fallbackModels ?? []).map((m) => m.trim()).filter((m) => m && m !== settings.model);
+  let ranAway = false;
   for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
     let streamedAnything = false;
     const content = tools.length > 0 && usesContentTools(current);
@@ -306,6 +316,14 @@ export async function chat(
     } catch (error) {
       lastError = error;
       if (signal?.aborted || streamedAnything) throw error;
+      // Lost in thought. Asked once more without any, it says or does the thing.
+      if (error instanceof Runaway && !ranAway) {
+        ranAway = true;
+        log('warn', 'model.ran_away', { model: current.model });
+        current = { ...current, thinking: 'off' };
+        attempt--;
+        continue;
+      }
       // Two refusals that are about the request's shape, not the moment: fix the shape, go again, and
       // remember it so the next call does not pay for the same 400.
       if (rejectsStreamOptions(error) && !quirksOf(current).noStreamOptions) {
@@ -607,6 +625,8 @@ async function chatOnce(
     throw error;
   } finally {
     clearTimeout(idleTimer);
+    // An answer given up on half way is one the server goes on writing until somebody hangs up.
+    guard.abort();
     signal?.removeEventListener('abort', onAbort);
   }
 }
@@ -624,6 +644,8 @@ async function readStream(
   }
 
   let text = '';
+  let thoughts = '';
+  const ranAway = watchRunaway(isLocalKind(providerKind(settings.baseUrl)));
   let finishReason = 'stop';
   let usage: ChatResult['usage'] = { promptTokens: 0, completionTokens: 0 };
   let servedBy: string | undefined;
@@ -673,7 +695,10 @@ async function readStream(
         onDelta(delta.content);
       }
       const thought = delta.reasoning_content ?? delta.reasoning;
-      if (typeof thought === 'string' && thought.length > 0) onThinking(thought);
+      if (typeof thought === 'string' && thought.length > 0) {
+        thoughts += thought;
+        onThinking(thought);
+      }
       for (const tc of delta.tool_calls ?? []) {
         // Some servers leave the index out. A piece without one that brings no id of its own belongs to
         // the call before it.
@@ -686,6 +711,7 @@ async function readStream(
       }
     }
     if (done) break;
+    if (ranAway(thoughts, text, () => [...calls.values()].map((c) => c.args))) throw new Runaway();
   }
 
   if (streamError) {
