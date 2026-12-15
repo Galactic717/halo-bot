@@ -9,7 +9,7 @@ import { canSee, estimateTokens, fitHistory, helperOf, repairHistory } from './c
 import { isAllWell, isEcho, isNothingNew, isPromise, isRemark } from './delivery.ts';
 import { fenceContent, fenceToolResult } from './fence.ts';
 import { isSummary, textTokens } from './history.ts';
-import { boxState, neverOpened } from './leftovers.ts';
+import { boxState, neverOpened, whatIsNew } from './leftovers.ts';
 import { log } from './log.ts';
 import { McpManager } from './mcp.ts';
 import { EXCHANGES_AT_ONCE, extractMemories, MemoryStore } from './memory.ts';
@@ -787,7 +787,8 @@ export class Runner implements RunnerPort {
    *
    * A short question that was looked up and answered has nothing in it to forget, and a bot asked to go
    * over one looked everything up again: 5 s became 40. So only when something was made or done, the
-   * request is long, or there is a file it was shown and never opened.
+   * request is long, or there is a file it was shown and never opened. What it made is shown to it as it
+   * is on the disk: it will say it wrote a report without noticing that the report says 0.
    */
   private askToCheck(turn: Turn, answer: string): boolean {
     const box = this.store.boxDir(turn.agent.id);
@@ -795,6 +796,7 @@ export class Runner implements RunnerPort {
     if (!turn.acted && unopened.length === 0 && turn.request.trim().length <= SHORT_REQUEST && boxState(box) === turn.boxBefore) return false;
     turn.draft = answer;
     turn.boxDrafted = boxState(box);
+    const made = whatIsNew(box, turn.boxBefore, turn.startedAt);
     this.store.appendLlm(
       turn.historyId,
       {
@@ -804,6 +806,7 @@ export class Runner implements RunnerPort {
           `----\n${turn.request.trim().slice(0, 4000)}\n----`,
           'Part by part: is it all done, and exactly as asked: every condition, the format, the order, the names?',
           unopened.length ? `You were shown these and never opened them: ${unopened.join(', ')}. Can any of them change the answer? Open it if so.` : 'Is there a page or a result you saw that bears on this and never opened?',
+          ...(made ? [`This is what you made, as it is on the disk now. Is each one what was asked for?\n${fenceContent('your box', made)}`] : []),
           'What you have already seen is still so; do not look it up again.',
           'If something is missing or wrong, put it right now with your tools and then give the whole answer again. If all of it holds, answer with exactly: ok',
         ].join('\n'),

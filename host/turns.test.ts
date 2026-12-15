@@ -616,3 +616,22 @@ test('a command that changed a file while the answer was gone over makes it an o
   bot.close();
 });
 
+test('going over its answer, a bot is shown what it really wrote', async () => {
+  const bot = await botOn(
+    [
+      { calls: [{ name: 'Write', args: { path: 'out/report.txt', content: '0' } }] },
+      { text: 'Moved four copies and wrote the report.' },
+      { onCheck: true, calls: [{ name: 'Write', args: { path: 'out/report.txt', content: '4' } }] },
+      { text: 'Moved four copies; the report says 4.' },
+    ],
+    { settings: { provider: { profile: 'compact' } } },
+  );
+  const box = bot.store.boxDir(bot.agent.id);
+  writeFileSync(join(box, 'old.txt'), 'was here before');
+  await bot.say('Move the extra copies and write out/report.txt with how many you moved.');
+  const asked = lastOf(bot.model.checks[0]);
+  assert.match(asked, /out\/report\.txt:\n0\n/);
+  assert.doesNotMatch(asked, /was here before/);
+  assert.deepEqual([bot.told(), readFileSync(join(box, 'out', 'report.txt'), 'utf8')], [['Moved four copies; the report says 4.'], '4']);
+  bot.close();
+});
