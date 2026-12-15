@@ -57,6 +57,26 @@ export function isAllWell(text: string): boolean {
   return /^[^\p{L}\p{N}]*(?:ok(?:ay)?|all (?:good|well|done)|yes|correct|гаразд|все (?:гаразд|добре|вірно|правильно)|так)[^\p{L}\p{N}]*$/iu.test(text.trim());
 }
 
+/**
+ * Whether the words ask for something to be made or changed, as opposed to found out. A guess, and one that
+ * errs to "no": what depends on it is whether a bot may still act while it goes over its answer.
+ */
+export function asksForWork(request: string): boolean {
+  return WORK_ENGLISH.test(request) || WORK_SLAVIC.test(request);
+}
+
+// In English the same word is a thing as well ("what happened to the build"), so it counts where an order
+// is given: at the start of a clause, after "and", "please", "you".
+const WORK_ENGLISH =
+  /(?:^|[.!?;:,)\n]\s*|\b(?:and|then|please|also|now|just|you|first|next|finally|me|want to|need to|have to)\s+)(?:write|save|create|make|build|generate|prepare|draft|compose|rename|move|copy|delete|remove|clean|fix|change|edit|update|add|append|insert|replace|sort|organi[sz]e|convert|merge|split|translate|fill|put|send|post|publish|install|run|set|schedule|remind|download|upload)\b/i;
+const WORK_SLAVIC = new RegExp(
+  `(?<!\\p{L})(?:${[
+    'напиши|запиши|допиши|перепиши|збережи|створи|зроби|підготуй|склади|перейменуй|перемісти|скопіюй|видали|прибери|виправ|зміни|онови|додай|постав|відсортуй|впорядкуй|перетвори|конвертуй|обʼєднай|об.єднай|заповни|заміни|переклади|надішли|відправ|запусти|встанови|згенеруй|нагадай|поклади',
+    'сохрани|создай|сделай|подготовь|составь|переименуй|перемести|скопируй|удали|убери|исправь|измени|обнови|добавь|поставь|отсортируй|преобразуй|объедини|заполни|замени|переведи|отправь|установи|напомни|положи',
+  ].join('|')})(?:те|ть)?(?!\\p{L})`,
+  'iu',
+);
+
 const ABOUT_IT = /(?<!\p{L})(?:match|hold|correct|accurate|complete|fine|good|in order|as (?:asked|requested)|збіга|відповіда|правильн|вірн|добре|гаразд|готов|виконан)/iu;
 const HOWEVER = /(?<!\p{L})(?:not|no|wrong|missing|but|except|however|не|ні|але|крім|бракує|помилк\p{L}*)(?!\p{L})|n['’]t(?!\p{L})/iu;
 

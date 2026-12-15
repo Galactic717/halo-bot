@@ -31,6 +31,16 @@ function files(box: string): { path: string; name: string; at: number }[] {
 /** The box as it is now, to be held against the box as it is later: anything written, renamed or gone shows. */
 export const boxState = (box: string): string => files(box).map((f) => `${f.path}|${f.at}`).join('\n');
 
+/** Files that were there and are not any more, the moved ones aside: those are there under another name. */
+export function whatIsGone(box: string, before: string): string[] {
+  const was = before.split('\n').filter(Boolean).map((line) => ({ path: line.slice(0, line.lastIndexOf('|')), at: line.slice(line.lastIndexOf('|') + 1) }));
+  const now = files(box);
+  // Too many to have read them all, so one that is missing may only not have been reached.
+  if (was.length >= MOST || now.length >= MOST) return [];
+  const [paths, times] = [new Set(now.map((f) => f.path)), new Set(now.map((f) => String(f.at)))];
+  return was.filter((f) => !paths.has(f.path) && !times.has(f.at)).map((f) => relative(box, f.path).replaceAll('\\', '/'));
+}
+
 const SHOWN_FILES = 5;
 const SHOWN_EACH = 700;
 
