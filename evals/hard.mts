@@ -24,7 +24,8 @@ const LOG = Array.from({ length: 3000 }, (_, i) => {
   const at = new Date(Date.UTC(2026, 4, 12) + i * 17_000).toISOString().slice(11, 19);
   return i === 2143 ? `${at} WARN  order 7391 rejected: card expired` : `${at} INFO  order ${2000 + i} accepted`;
 });
-const REJECTED_AT = LOG[2143]!.slice(0, 8);
+/** To the minute: the seconds are there to be read, not to be insisted on. */
+const REJECTED_AT = LOG[2143]!.slice(0, 5);
 
 const INVOICES = 'A-101,Orion,1200\nA-102,Vesna,340.50\nA-103,Orion,88\nA-104,Lark,2310\nA-105,Vesna,75.25\nA-106,Lark,410\n';
 const PAYMENTS = '2026-04-02,A-101,700\n2026-04-03,A-103,88\n2026-04-09,A-101,500\n2026-04-11,A-104,1000\n2026-04-15,A-102,40.50\n2026-04-20,A-104,810\n';

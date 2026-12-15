@@ -89,7 +89,7 @@ function textBrowser(): ComputerPort {
       const base = new URL(url);
       const links = [...html.matchAll(/<a[^>]+href="([^"]+)"/g)].map((m) => new URL(m[1]!, base).toString());
       pages.set(agentId, { url, html, links });
-      return { url, title: /<title>([^<]*)<\/title>/i.exec(html)?.[1] ?? url };
+      return { url, title: /<title>([^<]*)<\/title>/i.exec(html)?.[1] ?? url, status: res.status };
     },
     act: async (_agentId, action) => `${action} is not available in this headless run; use navigate, read or snapshot.`,
     readPage: async (agentId) => pageText(at(agentId).html) || 'The browser has no page open. Navigate first.',

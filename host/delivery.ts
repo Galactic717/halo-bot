@@ -50,3 +50,8 @@ export function isPromise(text: string): boolean {
   const line = text.trim();
   return line.length > 0 && line.length < 400 && !line.endsWith('?') && SAYS_FUTURE.test(line) && SAYS_ACT.test(line);
 }
+
+/** Whether a bot asked to check its own work found nothing to change. Anything longer is an answer. */
+export function isAllWell(text: string): boolean {
+  return /^\W*(?:ok(?:ay)?|all (?:good|well|done)|yes|correct|гаразд|все (?:гаразд|добре|вірно|правильно)|так)\W*$/iu.test(text.trim());
+}

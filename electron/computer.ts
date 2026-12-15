@@ -597,15 +597,20 @@ export class Computer implements ComputerPort {
     const target = webUrl(url);
     if (!target) throw new Error(`${url} is not a web address`);
     const contents = this.screen(agentId).view.webContents;
+    let status = 0;
+    const answered = (_event: unknown, _url: string, code: number) => void (status = code);
+    contents.on('did-navigate', answered);
     try {
       await contents.loadURL(target.href);
     } catch (error) {
       // Aborted means another page or a download took its place, which is not a failure.
       const message = String((error as Error).message ?? error);
       if (!message.includes('ERR_ABORTED')) throw new Error(`${target.host} could not be opened: ${/ERR_[A-Z_]+/.exec(message)?.[0] ?? message}`, { cause: error });
+    } finally {
+      contents.off('did-navigate', answered);
     }
     await this.settle(agentId);
-    return { url: contents.getURL(), title: contents.getTitle() };
+    return { url: contents.getURL(), title: contents.getTitle(), ...(status > 0 ? { status } : {}) };
   }
 
   async act(agentId: string, action: string, params: Record<string, unknown>): Promise<string> {

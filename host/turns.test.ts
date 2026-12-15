@@ -329,3 +329,92 @@ test('what a tool brings back through UseTool is fenced like any other', async (
   assert.ok(lastOf(bot.model.requests[1]).includes(FENCE_TAG));
   bot.close();
 });
+
+test('before the answer goes out it is held against the request, and the check leaves no trace when all is well', async () => {
+  const bot = await botOn([{ calls: [{ name: 'Write', args: { path: 'a.txt', content: '1' } }] }, { text: 'Done: a.txt holds the number one.' }, { text: 'Hello again.' }]);
+  try {
+    await bot.say('Write 1 to a.txt, with two decimals.');
+    assert.deepEqual(bot.told(), ['Done: a.txt holds the number one.']);
+    assert.equal(bot.model.checks.length, 1);
+    assert.match(bot.model.checks[0]!.messages.at(-1)!.content, /with two decimals/);
+    await bot.say('Hi');
+    assert.equal(bot.model.checks.length, 1, 'talk without work is not checked');
+    assert.doesNotMatch(JSON.stringify(bot.model.requests.at(-1)!.messages), /Before this goes out/);
+  } finally {
+    bot.close();
+  }
+});
+
+test('what the check finds is put right before the user hears anything', async () => {
+  const bot = await botOn([
+    { calls: [{ name: 'Write', args: { path: 'a.txt', content: '1' } }] },
+    { text: 'Done: a.txt holds 1.' },
+    { onCheck: true, calls: [{ name: 'Write', args: { path: 'a.txt', content: '1.00' } }] },
+    { text: 'Done: a.txt holds 1.00.' },
+  ]);
+  try {
+    await bot.say('Write 1 to a.txt, with two decimals.');
+    assert.deepEqual(bot.told(), ['Done: a.txt holds 1.00.']);
+    assert.equal(bot.model.checks.length, 1, 'once a turn');
+  } finally {
+    bot.close();
+  }
+});
+
+test('a remark about the check is not sent in place of the answer', async () => {
+  const bot = await botOn([
+    { calls: [{ name: 'ListFiles', args: { path: '.' } }] },
+    { text: 'There are three files: one for the plan, one for the costs and one with the notes you left yesterday.' },
+    { onCheck: true, text: 'Yes, everything matches.' },
+  ]);
+  try {
+    await bot.say('What is in your box?');
+    assert.deepEqual(bot.told().map((t) => t.slice(0, 21)), ['There are three files']);
+  } finally {
+    bot.close();
+  }
+});
+
+test('"ok" after putting something right is not the answer either', async () => {
+  const bot = await botOn([
+    { calls: [{ name: 'Write', args: { path: 'a.txt', content: '1' } }] },
+    { text: 'Done: a.txt holds 1.' },
+    { onCheck: true, calls: [{ name: 'Write', args: { path: 'a.txt', content: '1.00' } }] },
+    { text: 'ok' },
+    { text: 'Done: a.txt holds 1.00.' },
+  ]);
+  try {
+    await bot.say('Write 1 to a.txt, with two decimals.');
+    assert.deepEqual(bot.told(), ['Done: a.txt holds 1.00.']);
+  } finally {
+    bot.close();
+  }
+});
+
+test('a bot that keeps failing is told that "it is not there" is an answer', async () => {
+  const look = (path: string) => ({ calls: [{ name: 'Browser', args: { action: 'navigate', url: `https://shop.example/${path}` } }] });
+  const bot = await botOn([look('q3'), look('q3/'), look('reports'), look(''), { text: 'There is no such page: the site answers 404 everywhere I looked.' }], {
+    computer: { navigate: async (_id, url) => ({ url, title: 'Not found', status: 404 }) },
+  });
+  try {
+    await bot.say('Open the Q3 report.');
+    const results = bot.model.requests.at(-1)!.messages.filter((m) => m.role === 'tool').map((m) => m.content);
+    assert.match(results[0]!, /answered 404: there is no such page/);
+    assert.deepEqual(results.map((r) => /that is the answer/.test(r)), [false, false, false, true]);
+  } finally {
+    bot.close();
+  }
+});
+
+test('and one that will not hear it is stopped, and says how far it got', async () => {
+  const steps = Array.from({ length: 12 }, (_, i) => ({ calls: [{ name: 'Browser', args: { action: 'navigate', url: `https://shop.example/${i}` } }] }));
+  steps.splice(8, 0, { text: 'None of the eight addresses I tried has the report.' } as never);
+  const bot = await botOn(steps, { computer: { navigate: async (_id, url) => ({ url, title: 'Not found', status: 404 }) } });
+  try {
+    await bot.say('Open the Q3 report.');
+    assert.deepEqual(bot.told(), ['None of the eight addresses I tried has the report.']);
+    assert.equal(bot.model.requests.length, 9);
+  } finally {
+    bot.close();
+  }
+});

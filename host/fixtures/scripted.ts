@@ -17,6 +17,8 @@ export interface Step {
   /** Sends the text and then nothing, until the caller hangs up. */
   hang?: boolean;
   fail?: { status: number; body: string };
+  /** This step answers the request to go over the result, which is otherwise answered "ok". */
+  onCheck?: boolean;
   /** Runs just before the answer goes out. */
   before?: () => void | Promise<void>;
 }
@@ -31,6 +33,7 @@ export interface Request {
 export async function scriptedModel(steps: Step[], helper: string | ((body: Request) => string) = 'NONE') {
   const requests: Request[] = [];
   const helpers: Request[] = [];
+  const checks: Request[] = [];
   const server = createServer(async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += String(chunk);
@@ -39,6 +42,13 @@ export async function scriptedModel(steps: Step[], helper: string | ((body: Requ
     if (body.stream !== true) {
       helpers.push(body);
       return void res.end(JSON.stringify({ choices: [{ message: { content: typeof helper === 'string' ? helper : helper(body) } }] }));
+    }
+    // Asked to go over its answer it finds nothing wrong, unless a step is there to say otherwise.
+    const checking = String(body.messages.at(-1)?.content).startsWith('[Halo] Before this goes out');
+    if (checking) checks.push(body);
+    if (checking && !steps[requests.length]?.onCheck) {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      return void res.end(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
     }
     requests.push(body);
     const n = requests.length;
@@ -59,6 +69,7 @@ export async function scriptedModel(steps: Step[], helper: string | ((body: Requ
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
     requests,
     helpers,
+    checks,
     close: () => {
       server.closeAllConnections();
       server.close();

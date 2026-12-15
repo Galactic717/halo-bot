@@ -6,7 +6,7 @@ import { Approvals, type HeldCall } from './approvals.ts';
 import { AuditLog } from './audit.ts';
 import { approvalScope } from './commands.ts';
 import { canSee, estimateTokens, fitHistory, helperOf, repairHistory } from './context.ts';
-import { isEcho, isNothingNew, isPromise } from './delivery.ts';
+import { isAllWell, isEcho, isNothingNew, isPromise } from './delivery.ts';
 import { fenceContent, fenceToolResult } from './fence.ts';
 import { textTokens } from './history.ts';
 import { log } from './log.ts';
@@ -60,8 +60,16 @@ interface Turn {
   worked: boolean;
   /** A question with buttons is up; their answer is the next turn. */
   asked: boolean;
+  /** What was asked for, in the words it was asked in. Empty when nobody asked: something only happened. */
+  request: string;
+  /** The answer being held back while the bot goes over it. */
+  draft: string;
+  /** Going over it has not touched anything, so it is still true. */
+  draftHolds: boolean;
   /** The same call with the same answer, how often in a row. */
   repeat: { signature: string; count: number };
+  /** Calls in a row, give or take, that did not work. */
+  misses: number;
 }
 
 /** The tool behind UseTool and CallPluginTool, which only carry its name. */
@@ -82,6 +90,9 @@ export interface RunnerOptions {
   memoryDelayMs?: number;
 }
 
+/** This many more failures than successes and the bot is told that "it cannot be done" is an answer; twice that, and the turn ends. */
+const MISSES_TOLD = 4;
+const MISSES_MOST = 8;
 const MAX_CHANNEL_HOPS = 3;
 /** The fourth time the same call gets the same answer the bot is told; at the seventh the turn ends. */
 const REPEATS_TOLD = 4;
@@ -453,7 +464,11 @@ export class Runner implements RunnerPort {
       unreported: false,
       worked: false,
       asked: false,
+      request: item.kind === 'user' || item.done ? item.text : '',
+      draft: '',
+      draftHolds: true,
       repeat: { signature: '', count: 0 },
+      misses: 0,
     };
     this.turns.set(key, turn);
     let outcome: Outcome;
@@ -480,6 +495,8 @@ export class Runner implements RunnerPort {
     // Each of these is said once a turn; a second time would be a loop.
     let askedForResult = false;
     let askedToAct = false;
+    let checked = !this.compact(turn.agent);
+    let askedAgain = false;
     let talkOnlySteps = 0;
 
     for (let step = 0; step < maxSteps; step++) {
@@ -490,7 +507,27 @@ export class Runner implements RunnerPort {
 
       const result = await this.callModel(turn);
       if (signal.aborted) return this.stopped(turn);
-      const text = result.text.trim();
+      const said = result.text.trim();
+      const { draft } = turn;
+      if (draft && result.toolCalls.length > 0) turn.draftHolds = false;
+      if (draft && result.toolCalls.length === 0 && (!said || isAllWell(said))) {
+        if (turn.draftHolds) {
+          // Nothing to change: the answer goes out as it was, and the question about it leaves the history,
+          // where it would only be in the way.
+          this.store.replaceLlmHistory(turn.historyId, this.store.llmHistory(turn.historyId, turn.historySuffix).slice(0, -1), turn.historySuffix);
+          this.deliver(turn, draft);
+          return this.finished(turn);
+        }
+        if (!askedAgain) {
+          askedAgain = true;
+          this.appendAssistant(turn, result);
+          this.appendNote(turn, 'The user has seen none of this yet. Give them the whole answer now, as things stand after what you just did.');
+          continue;
+        }
+      }
+      // "Yes, everything matches" instead of the one word. Whoever asked wants the answer, not the remark.
+      const remark = draft && result.toolCalls.length === 0 && (isAllWell(said) || (turn.draftHolds && said.length < draft.length / 2));
+      const text = remark ? draft : said;
       this.appendAssistant(turn, result);
 
       if (result.toolCalls.length === 0) {
@@ -516,7 +553,14 @@ export class Runner implements RunnerPort {
           this.appendNote(turn, 'You said what you are going to do and did not do it. Do it now with your tools.');
           continue;
         }
-        if (!isEcho(text, turn.sent)) this.deliver(turn, text);
+        if (isEcho(text, turn.sent)) return this.finished(turn);
+        if (turn.worked && !checked && turn.request) {
+          checked = true;
+          turn.draft = text;
+          this.askToCheck(turn);
+          continue;
+        }
+        this.deliver(turn, text);
         return this.finished(turn);
       }
 
@@ -524,8 +568,8 @@ export class Runner implements RunnerPort {
       for (const call of result.toolCalls) {
         // Left unanswered on purpose: repairHistory says "interrupted" for it on the next request.
         if (signal.aborted) return this.stopped(turn);
-        const { output, imagePath }: ToolResult = turn.asked && call.name === 'AskUser' ? { output: 'You already asked. Wait for their answer.' } : await this.executeTool(turn, call);
-        const content = fenceToolResult(call.name, output) + this.countRepeat(turn, call, output);
+        const { output, imagePath, isError = false }: ToolResult = turn.asked && call.name === 'AskUser' ? { output: 'You already asked. Wait for their answer.' } : await this.executeTool(turn, call);
+        const content = fenceToolResult(call.name, output) + this.countRepeat(turn, call, output) + this.countMisses(turn, isError);
         this.store.appendLlm(turn.historyId, { role: 'tool', tool_call_id: call.id, name: call.name, content }, turn.historySuffix);
         if (imagePath) pictures.push(imagePath);
         if (!TALKING.has(realName(call))) turn.unreported = turn.worked = true;
@@ -534,6 +578,7 @@ export class Runner implements RunnerPort {
       if (pictures.length && (await canSee(providerFor(provider, turn.agent)))) {
         this.store.appendLlm(turn.historyId, { role: 'user', content: '[What that looked like. Look before your next step.]', images: pictures }, turn.historySuffix);
       }
+      if (turn.misses >= MISSES_MOST) return this.wrapUp(turn, 'nothing it tried was working');
       if (turn.repeat.count >= REPEATS_MOST) return this.wrapUp(turn, 'it kept getting the same answer to the same call');
 
       /*
@@ -604,6 +649,16 @@ export class Runner implements RunnerPort {
     return turn.repeat.count >= REPEATS_TOLD
       ? `\n[Halo: this exact call has now given this exact answer ${turn.repeat.count} times. It will not change. Do something different, or tell the user what is in the way.]`
       : '';
+  }
+
+  /**
+   * Notices a bot that cannot take no for an answer. Sent to a page that was not there, one spent two
+   * minutes testing the network; "it is not there" was the whole answer.
+   */
+  private countMisses(turn: Turn, failed: boolean): string {
+    turn.misses = failed ? turn.misses + 1 : Math.max(0, turn.misses - 1);
+    if (!failed || turn.misses !== MISSES_TOLD) return '';
+    return `\n[Halo: ${MISSES_TOLD} things in a row have not worked. If what you were sent for is not there or cannot be had, that is the answer: stop and tell the user plainly what you tried and what came back. Go on only if you know something that is really different.]`;
   }
 
   // ---------------------------------------------------------- what the user sees
@@ -683,6 +738,26 @@ export class Runner implements RunnerPort {
     this.store.appendLlm(turn.historyId, { role: 'user', content: `[Halo] ${text}` }, turn.historySuffix);
   }
 
+  /**
+   * Has the bot hold its answer against the request before anybody sees it.
+   *
+   * By the end of a job the request is the oldest thing in a small model's window, and what it forgets is
+   * a part of it: the order, the decimals, the third of three things. Told in the prompt to check its
+   * work, it agreed and forgot that too. Shown the request again at the end, it finds what is missing.
+   */
+  private askToCheck(turn: Turn) {
+    this.appendNote(
+      turn,
+      [
+        'Before this goes out, hold it against the request, word for word:',
+        `----\n${turn.request.trim().slice(0, 4000)}\n----`,
+        'Part by part: is it all done, and exactly as asked: every condition, the format, the order, the names? Is there a file, a page or a result you saw that bears on this and never opened?',
+        'If something is missing or wrong, put it right now with your tools and then give the whole answer again. If all of it holds, answer with exactly: ok',
+      ].join('\n'),
+    );
+    this.refreshStatus(turn.agent.id, 'Going over the result');
+  }
+
   private prepareResume(turn: Turn) {
     const last = this.historyOf(turn).at(-1);
     if (last && last.role !== 'user') this.appendNote(turn, 'The user asked you to carry on from where you stopped. Finish what is open.');
@@ -693,7 +768,10 @@ export class Runner implements RunnerPort {
     const notes = this.inboxes.get(turn.key);
     if (!notes?.length) return;
     this.inboxes.delete(turn.key);
-    for (const note of notes) this.appendUser(turn.key, note, true);
+    for (const note of notes) {
+      this.appendUser(turn.key, note, true);
+      if (note.kind === 'user') turn.request += `\n${note.text}`;
+    }
     // They are owed an answer to this, whatever was said before.
     turn.unreported = true;
     turn.kind = 'user';
@@ -750,6 +828,8 @@ export class Runner implements RunnerPort {
 
   /** Shows text and reasoning as they arrive, a few times a second rather than once a token. */
   private streamInto(turn: Turn) {
+    // Going over an answer is not shown: most of the time it comes to "ok".
+    if (turn.draft && turn.draftHolds) return { text: () => {}, thinking: () => {}, end: () => {} };
     let text = '';
     let thought = '';
     let shownAt = 0;

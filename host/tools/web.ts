@@ -28,6 +28,13 @@ async function searchEndpoint(endpoint: string, query: string, signal: AbortSign
   return json.results.filter((r) => r.url && r.title).map((r) => ({ title: r.title!, url: r.url!, snippet: r.content ?? '' }));
 }
 
+/** An error page looks like any other page. Not told which it was on, a bot went on looking for the one it was sent to. */
+function refusal(status = 200): string {
+  if (status < 400) return '';
+  const meaning = status === 404 || status === 410 ? 'there is no such page' : status === 401 || status === 403 ? 'this page is not open to you' : status >= 500 ? 'the site itself is failing' : 'it refused';
+  return `\nThe server answered ${status}: ${meaning}. What shows is its error page, not what you asked for.`;
+}
+
 export const WEB_TOOLS: Tool[] = [
   {
     schema: {
@@ -99,7 +106,7 @@ export const WEB_TOOLS: Tool[] = [
       await ctx.computer.ensure(ctx.agentId);
       if (action === 'navigate') {
         const r = await ctx.computer.navigate(ctx.agentId, str(args.url));
-        return { output: `Now on ${r.title} - ${r.url}` };
+        return { output: `Now on ${r.title} - ${r.url}${refusal(r.status)}`, ...((r.status ?? 200) >= 400 ? { isError: true } : {}) };
       }
       if (action === 'read') return { output: clip(await ctx.computer.readPage(ctx.agentId)) };
       if (action === 'snapshot') return { output: clip(await ctx.computer.snapshot(ctx.agentId)) };

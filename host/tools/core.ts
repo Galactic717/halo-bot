@@ -16,7 +16,7 @@ export interface ComputerPort {
   ensure(agentId: string): Promise<void>;
   /** Shows the screen to the user so they can sign in or take over. */
   handOver(agentId: string, instruction: string): Promise<void>;
-  navigate(agentId: string, url: string): Promise<{ url: string; title: string }>;
+  navigate(agentId: string, url: string): Promise<{ url: string; title: string; /** What the server answered, when it did. */ status?: number }>;
   act(agentId: string, action: string, params: Record<string, unknown>): Promise<string>;
   /** Searches the web in a window of Halo's own, apart from every bot's logins. 'blocked' when the engines want a person. */
   search(query: string): Promise<{ title: string; url: string; snippet: string }[] | 'blocked'>;
