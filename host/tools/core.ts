@@ -2,7 +2,8 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { boxHelper, confinementProblem } from '../box.ts';
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, normalize, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, normalize, resolve } from 'node:path';
+import { isInside } from '../policy.ts';
 import type { Store } from '../store.ts';
 import type { Agent, ApprovalRequest, HaloEvent, Message, SystemEvent } from '../types.ts';
 import type { ToolSchema } from '../provider.ts';
@@ -90,11 +91,6 @@ export function clip(text: string): string {
   return `${text.slice(0, MAX_OUTPUT)}\n... [${text.length - MAX_OUTPUT} more characters truncated]`;
 }
 
-export function isInside(root: string, target: string): boolean {
-  const rel = relative(root, target);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
-}
-
 /** Nearest ancestor that is there at all, so a path being created can still be resolved for real. */
 export function nearestExisting(p: string): string {
   let cur = p;
@@ -176,6 +172,7 @@ export function runShell(
   /** The bot's box, when the command is the bot's own: it then runs in that box's AppContainer. */
   box?: { dir: string; network?: boolean },
 ): Promise<{ code: number; out: string }> {
+  if (signal.aborted) return Promise.resolve({ code: -1, out: 'Stopped before it ran.' });
   const confined = box !== undefined;
   return new Promise((resolveP) => {
     /*

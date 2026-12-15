@@ -160,16 +160,20 @@ class McpClient {
       this.error = String(chunk).slice(-400);
     });
     const child = this.child;
+    // Stopped or replaced while it was still coming up: what happens to it says nothing about the plugin.
+    const current = () => this.child === child;
     this.child.on('exit', (code) => {
       // Stopped on purpose, or replaced by a newer process: not a failure of this one.
-      if (this.child !== child || this.state === 'error') return;
+      if (!current() || this.state === 'error') return;
       // What it printed on the way out is the reason; the code alone never is.
       this.fail(this.error ? `it exited with code ${code}: ${this.error.trim().split('\n').slice(-3).join(' ')}` : `it exited with code ${code}`);
     });
     this.child.stdin.on('error', () => {
       /* the server went away between two writes; the exit handler says so */
     });
-    this.child.on('error', (err) => this.fail(String(err.message)));
+    this.child.on('error', (err) => {
+      if (current()) this.fail(String(err.message));
+    });
 
     try {
       await this.request('initialize', {
@@ -187,9 +191,9 @@ class McpClient {
         cursor = listed.nextCursor;
         if (!cursor) break;
       }
-      this.state = 'ready';
+      if (current()) this.state = 'ready';
     } catch (error) {
-      this.fail(String((error as Error).message ?? error));
+      if (current()) this.fail(String((error as Error).message ?? error));
     }
   }
 
@@ -342,15 +346,20 @@ class RemoteClient {
     return (this.starting ??= this.open().finally(() => (this.starting = null)));
   }
 
+  private opening = new AbortController();
+
   private async open(): Promise<void> {
     this.state = 'starting';
     delete this.error;
+    const { signal } = (this.opening = new AbortController());
     try {
-      await this.remote.connect(AbortSignal.timeout(START_TIMEOUT_MS));
+      await this.remote.connect(AbortSignal.any([signal, AbortSignal.timeout(START_TIMEOUT_MS)]));
+      // Paused while it was connecting: it stays paused.
+      if (signal.aborted) return void this.remote.close().catch(() => {});
       this.tools = this.remote.tools;
       this.state = 'ready';
     } catch (error) {
-      this.failed(error);
+      if (!signal.aborted) this.failed(error);
     }
   }
 
@@ -379,6 +388,7 @@ class RemoteClient {
   }
 
   stop() {
+    this.opening.abort();
     this.state = 'stopped';
     this.tools = [];
     void this.remote.close().catch(() => {});
@@ -462,7 +472,11 @@ export class McpManager {
 
   async signOut(id: string): Promise<void> {
     const client = this.clients.get(id);
-    if (client instanceof RemoteClient) await client.signOut();
+    if (client instanceof RemoteClient) return client.signOut();
+    // Paused, it has no client, and its tokens are in the vault all the same.
+    const spec = this.getSpecs().find((s) => s.id === id);
+    const remote = spec && remoteSpec(spec);
+    if (remote) await this.auth?.signOut(remote);
   }
 
   stopAll() {

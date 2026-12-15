@@ -8,7 +8,7 @@ import { isLive, shellParts } from './shelltext.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { hostname } from 'node:os';
-import { dirname, normalize as normalizePath, relative, resolve, isAbsolute } from 'node:path';
+import { dirname, isAbsolute, join, normalize as normalizePath, relative, resolve } from 'node:path';
 import type { Agent, ApprovalRequest, AutoReviewRule, Settings } from './types.ts';
 
 export type Decision = 'allow' | 'ask' | 'deny';
@@ -306,12 +306,15 @@ const ALIASES: [RegExp, string][] = [
  */
 function plainSpelling(command: string): string {
   let plain = command
+    // A line that goes on: after a backtick, or with a list or a pipe still open.
+    .replace(/`\r?\n/g, ' ')
+    .replace(/([,|])[ \t]*\r?\n/g, '$1 ')
     .replace(/`(?=\S)/g, '')
     .replace(/(^|[\s;|&({'"])(?:[a-z]:)?(?:[\\/][\w .()-]+)*[\\/]([\w-]+)\.(?:exe|com)\b/gi, '$1$2')
     .replace(/(^|[\s;|&({'"])[\w.]+\\(?=[a-z]+-[a-z])/gi, '$1')
-    .replace(/\s-(?:literalpath|path)\s+/gi, ' ')
-    .replace(/\s-r(?:e(?:c(?:u(?:r(?:s)?)?)?)?)?(?=\s|$)/gi, ' -Recurse')
-    .replace(/\s-fo(?:r(?:c)?)?(?=\s|$)/gi, ' -Force')
+    .replace(/\s-(?:literalpath|path)(?:\s+|:\s*)/gi, ' ')
+    .replace(/\s-r(?:e(?:c(?:u(?:r(?:s)?)?)?)?)?(?=[\s:]|$)/gi, ' -Recurse')
+    .replace(/\s-fo(?:r(?:c)?)?(?=[\s:]|$)/gi, ' -Force')
     .replace(/\s-e(?:c|nc?|nco\w*)?(?=\s+[A-Za-z0-9+/=]{8,})/gi, ' -EncodedCommand')
     .replace(/(['"])([a-z]:[\\/]?)\1/gi, '$2')
     .replace(/(\s[a-z]:)[\\/]\*(?=\s|$)/gi, '$1\\');
@@ -323,7 +326,8 @@ function plainSpelling(command: string): string {
 function findPattern(list: Pattern[], command: string): Pattern | null {
   if (!command) return null;
   const variants = detectionVariants(command);
-  const masked = maskQuoted(variants[1]!);
+  // Masked as it was written: without its backticks a quote that was only text would open or close one.
+  const masked = SHELL_CARRIER.test(variants[1]!) ? variants[1]! : plainSpelling(maskQuoted(command));
   for (const pattern of list) {
     if (pattern.positionless ? pattern.re.test(masked) : variants.some((v) => pattern.re.test(v))) return pattern;
   }
@@ -465,13 +469,14 @@ function plainPath(path: string): string {
   return normalizePath(path)
     .replace(/^\\\\[?.]\\UNC\\/i, '\\\\')
     .replace(/^\\\\[?.]\\(?=[a-z]:)/i, '')
-    .replace(new RegExp(`^\\\\\\\\(?:${here})\\\\([a-z])\\$(?=\\\\|$)`, 'i'), '$1:');
+    .replace(new RegExp(`^\\\\\\\\(?:${here})\\\\([a-z])\\$(?:\\\\|$)`, 'i'), '$1:\\');
 }
 
-const within = (root: string, p: string) => {
-  const rel = relative(root, p);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
-};
+/** Whether `target` is `root` or somewhere under it. A name may start with two dots: `..notes.md`. */
+export function isInside(root: string, target: string): boolean {
+  const rel = relative(root, target);
+  return rel === '' || (!/^\.\.(?:[\\/]|$)/.test(rel) && !isAbsolute(rel));
+}
 
 /** True when the path sits inside one of the folders the user granted this bot. */
 export function isInsideAllowed(path: string, allowed: string[] | undefined): boolean {
@@ -480,7 +485,7 @@ export function isInsideAllowed(path: string, allowed: string[] | undefined): bo
   // A bare word is not a path; resolving it against the process cwd would grant far too much.
   if (!isAbsolute(target)) return false;
   // Both as written and as it really is: a junction inside a granted folder leads anywhere at all.
-  return allowed.map(plainPath).some((root) => within(root, target) && within(realPath(root), realPath(target)));
+  return allowed.map(plainPath).some((root) => isInside(root, target) && isInside(realPath(root), realPath(target)));
 }
 
 /** True when the path leads into the folder by any reading of it, a relative one included. */
@@ -488,7 +493,15 @@ function mayReach(path: string, folder: string): boolean {
   if (!path) return false;
   const target = resolve(plainPath(path));
   const root = plainPath(folder);
-  return within(root, target) || within(realPath(root), realPath(target));
+  if (isInside(root, target)) return true;
+  // This machine answers to more names than can be listed, and asking a server which one it is would
+  // already be talking to it. So a network path is read as if it were this one.
+  const share = /^\\\\[^\\?.][^\\]*\\(.+)$/.exec(target)?.[1]?.toLowerCase().replace(/^([a-z])\$(?=\\|$)/, '$1:');
+  if (share) {
+    const steps = root.toLowerCase().split('\\').filter(Boolean);
+    return steps.some((_, i) => `${share}\\`.startsWith(`${steps.slice(i).join('\\')}\\`));
+  }
+  return isInside(realPath(root), realPath(target));
 }
 
 /** The path with every link on the way followed, down to the part that does not exist yet. */
@@ -497,7 +510,7 @@ function realPath(path: string): string {
   const missing: string[] = [];
   for (;;) {
     try {
-      return [realpathSync.native(there), ...missing].join('\\').replace(/\\+$/, '');
+      return join(realpathSync.native(there), ...missing);
     } catch {
       const parent = dirname(there);
       if (parent === there) return path;
@@ -719,6 +732,8 @@ function describe(toolName: string, args: Record<string, unknown>, boxDir: strin
       return {
         summary: `Fire the n8n webhook ${firstWords(pick('path'), 40)}`,
         detail: `${pick('method') || 'POST'} ${pick('path')} ${pick('body')}`.trim(),
+        // "Always" is for this workflow, not for every one there is.
+        command: `webhook ${pick('path').trim().replace(/^\/+/, '')}`,
         ...(intent ? { intent } : {}),
       };
     case 'CreateAgent':
