@@ -132,11 +132,14 @@ function stubComputer(): ComputerPort {
     ensure: async () => {},
     handOver: async () => {},
     navigate: async () => ({ url: 'about:blank', title: 'blank' }),
+    address: () => 'about:blank',
     act: async () => 'clicked',
     readPage: async () => 'a page',
     screenshot: async () => '',
     snapshot: async () => 'e1 button "Send"',
-    describeRef: () => ({ role: 'button', name: 'Send' }),
+    describeTarget: async () => ({ role: 'button', name: 'Send' }),
+    search: async () => [],
+    look: async () => ({ text: '', path: '' }),
   };
 }
 

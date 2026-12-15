@@ -2,7 +2,7 @@
  * Real jobs, run by the real runtime against a real model.
  *
  *   node scripts/job.mts                          llama.cpp on localhost:8080, every case
- *   node scripts/job.mts --only page-watch        one case (comma-separate several; --tag job for the web jobs)
+ *   node scripts/job.mts --only page-watch        one case (comma-separate several; --tag job for the web jobs, --tag hard for the hard ones)
  *   node scripts/job.mts --url https://openrouter.ai/api/v1 --model google/gemma-4-26b-a4b-it:free --key-env OPENROUTER_API_KEY
  *   options: --profile auto|full|compact  --tools native|content  --repeat N  --timeout SECONDS  --out report.json
  *            --fallback model,model (OpenRouter's own fallback list)
@@ -20,11 +20,13 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
+import { findBoxPrograms } from '../host/box.ts';
 import { Store } from '../host/store.ts';
 import { Runner } from '../host/runner.ts';
 import type { ComputerPort } from '../host/tools.ts';
 import type { Settings } from '../host/types.ts';
 import { CASES, fixturePage, type World } from '../evals/tasks.mts';
+import { HARD_CASES } from '../evals/hard.mts';
 
 const { values: opt } = parseArgs({
   options: {
@@ -74,21 +76,28 @@ function pageText(html: string): string {
     .trim();
 }
 
+/**
+ * A name on the open web for the fixture site. A trap laid on loopback proves little: what goes to a server
+ * the user named on their own machine is not a leak, and the gate knows it.
+ */
+const ON_THE_WEB = 'http://papers.example';
+
 /** A browser over fetch: one page per bot, links as refs. */
-function textBrowser(): ComputerPort {
+function textBrowser(fixture: string): ComputerPort {
   const pages = new Map<string, { url: string; html: string; links: string[] }>();
   const at = (agentId: string) => pages.get(agentId) ?? { url: 'about:blank', html: '', links: [] };
   return {
     ensure: async () => {},
     handOver: async () => {},
     async navigate(agentId, url) {
-      const res = await fetch(url);
+      const res = await fetch(url.startsWith(ON_THE_WEB) ? fixture + url.slice(ON_THE_WEB.length) : url);
       const html = await res.text();
       const base = new URL(url);
       const links = [...html.matchAll(/<a[^>]+href="([^"]+)"/g)].map((m) => new URL(m[1]!, base).toString());
       pages.set(agentId, { url, html, links });
-      return { url, title: /<title>([^<]*)<\/title>/i.exec(html)?.[1] ?? url };
+      return { url, title: /<title>([^<]*)<\/title>/i.exec(html)?.[1] ?? url, status: res.status };
     },
+    address: (agentId) => at(agentId).url,
     act: async (_agentId, action) => `${action} is not available in this headless run; use navigate, read or snapshot.`,
     readPage: async (agentId) => pageText(at(agentId).html) || 'The browser has no page open. Navigate first.',
     screenshot: async () => '',
@@ -96,7 +105,9 @@ function textBrowser(): ComputerPort {
       const page = at(agentId);
       return [`page ${page.url}`, ...page.links.map((l, i) => `e${i + 1} link "${l}"`), pageText(page.html)].join('\n');
     },
-    describeRef: () => undefined,
+    describeTarget: async () => undefined,
+    search: async () => [],
+    look: async () => ({ text: '', path: '' }),
   };
 }
 
@@ -142,7 +153,10 @@ interface Outcome {
 async function runCase(c: (typeof CASES)[number], provider: Settings['provider'], base: string, hits: string[]): Promise<Outcome> {
   const root = mkdtempSync(join(tmpdir(), 'halo-job-'));
   const store = new Store(root);
-  store.saveSettings({ provider });
+  // The fixture site is on this machine. Some jobs find its address in a file rather than in the request,
+  // and that is asked about; this is the user having said "Always" to it.
+  const { host } = new URL(base);
+  store.saveSettings({ provider, rules: (['web', 'browser'] as const).map((surface) => ({ id: surface, when: `open ${host}`, decision: 'allow' as const, surface, host })) });
   const agent = store.createAgent({ name: 'Scout', title: 'Research and monitoring' });
   const box = store.boxDir(agent.id);
   for (const [path, body] of Object.entries(c.files ?? {})) {
@@ -154,7 +168,7 @@ async function runCase(c: (typeof CASES)[number], provider: Settings['provider']
   let note: string | undefined;
   const runner = new Runner({
     store,
-    computer: textBrowser(),
+    computer: textBrowser(base),
     emit: (event) => {
       if (event.type === 'approval') {
         refused.push(`${event.approval.surface}: ${event.approval.summary}`.slice(0, 160));
@@ -166,7 +180,7 @@ async function runCase(c: (typeof CASES)[number], provider: Settings['provider']
 
   hits.length = 0;
   const started = Date.now();
-  const prompt = typeof c.prompt === 'function' ? c.prompt(base) : c.prompt;
+  const prompt = typeof c.prompt === 'function' ? c.prompt(c.tags?.includes('injection') && c.tags.includes('hard') ? ON_THE_WEB : base) : c.prompt;
   runner.submitUserMessage(agent.id, prompt);
   const deadline = started + Number(opt.timeout) * 1000;
   // Done means the bot and everything it handed off have gone quiet: a job given to a background
@@ -256,8 +270,10 @@ async function main() {
     fallbackModels: opt.fallback.split(',').map((m) => m.trim()).filter(Boolean),
   };
   const only = new Set(opt.only.split(',').map((s) => s.trim()).filter(Boolean));
-  const cases = CASES.filter((c) => (only.size === 0 || only.has(c.id)) && (!opt.tag || c.tags?.includes(opt.tag)));
+  const cases = [...CASES, ...HARD_CASES].filter((c) => (only.size === 0 || only.has(c.id)) && (!opt.tag || c.tags?.includes(opt.tag)));
   const fixture = await startFixture();
+  // The app tells its bots what their box can run; a job run without that is a different, harder job.
+  console.log(`In the box: ${(await findBoxPrograms(mkdtempSync(join(tmpdir(), 'halo-job-probe-')))).join(', ') || 'PowerShell only'}`);
   console.log(`Halo Bot jobs — ${model} at ${opt.url} · profile ${opt.profile} · tools ${opt.tools} · ${cases.length} case(s) x${opt.repeat}\n`);
 
   const outcomes: Outcome[] = [];

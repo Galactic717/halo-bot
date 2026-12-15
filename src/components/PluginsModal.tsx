@@ -3,6 +3,7 @@ import type { McpField, McpServerSpec, McpServerStatus } from '../../host/mcp';
 import { PLUGIN_FILTERS, filterInstalled, shelves, type PluginFilter } from '../../host/plugins';
 import { PluginIcon } from './PluginIcon';
 import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, ExternalLinkIcon, SearchIcon } from './Icons';
+import { Dialog } from './ui';
 
 interface PluginsModalProps {
   onClose: () => void;
@@ -31,17 +32,18 @@ export function PluginsModal({ onClose }: PluginsModalProps) {
     void refresh();
   }, [refresh]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      if (customOpen) setCustomOpen(false);
-      else if (setup) setSetup(null);
-      else if (view.kind !== 'marketplace') setView({ kind: 'marketplace' });
-      else onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose, setup, customOpen, view.kind]);
+  const [signInError, setSignInError] = useState('');
+  const signIn = async (id: string) => {
+    setBusy(id);
+    setSignInError('');
+    try {
+      const result = await window.halo.signInPlugin(id);
+      setStatuses(result.statuses);
+      setSignInError(result.error);
+    } finally {
+      setBusy('');
+    }
+  };
 
   const installedById = useMemo(() => new Map(installed.map((p) => [p.id, p])), [installed]);
   const statusById = useMemo(() => new Map(statuses.map((s) => [s.id, s])), [statuses]);
@@ -58,8 +60,11 @@ export function PluginsModal({ onClose }: PluginsModalProps) {
   const install = async (spec: McpServerSpec, env: Record<string, string>, config: Record<string, string>) => {
     setBusy(spec.id);
     try {
-      setStatuses(await window.halo.installPlugin({ ...spec, env, config, enabled: true }));
+      const next = await window.halo.installPlugin({ ...spec, env, config, enabled: true });
+      setStatuses(next);
       await refresh();
+      // A hosted service is no use until you are signed in to it, so that is the next thing on screen.
+      if (next.find((s) => s.id === spec.id)?.state === 'needs_sign_in') setView({ kind: 'detail', id: spec.id });
     } finally {
       setBusy('');
     }
@@ -87,8 +92,8 @@ export function PluginsModal({ onClose }: PluginsModalProps) {
   const detail = view.kind === 'detail' ? merged.find((p) => p.id === view.id) ?? custom.find((p) => p.id === view.id) : null;
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal modal--plugins" role="dialog" aria-label="Plugins">
+    <Dialog label="Plugins" className="modal--plugins" onClose={() => (view.kind === 'marketplace' ? onClose() : setView({ kind: 'marketplace' }))}>
+      <>
         {detail ? (
           <PluginDetail
             spec={detail}
@@ -97,8 +102,11 @@ export function PluginsModal({ onClose }: PluginsModalProps) {
             busy={busy === detail.id}
             onBack={() => setView({ kind: 'marketplace' })}
             onClose={onClose}
+            signInError={signInError}
             onAdd={() => startInstall(detail)}
             onRemove={() => void uninstall(detail.id)}
+            onSignIn={() => void signIn(detail.id)}
+            onSignOut={() => void window.halo.signOutPlugin(detail.id).then(setStatuses)}
           />
         ) : (
           <div className="plugins">
@@ -212,8 +220,8 @@ export function PluginsModal({ onClose }: PluginsModalProps) {
             }}
           />
         )}
-      </div>
-    </div>
+      </>
+    </Dialog>
   );
 }
 
@@ -377,6 +385,7 @@ function statusLabel(status: McpServerStatus | undefined, enabled: boolean | und
   if (!status) return '';
   if (status.state === 'ready') return `${status.toolCount} tool${status.toolCount === 1 ? '' : 's'}`;
   if (status.state === 'error') return 'failed to start';
+  if (status.state === 'needs_sign_in') return 'sign in';
   if (status.state === 'starting') return 'starting…';
   return 'stopped';
 }
@@ -417,6 +426,8 @@ function PluginRow({
       {installed && onToggle && (
         <button
           className="switch"
+          role="switch"
+          aria-checked={spec.enabled !== false}
           data-on={spec.enabled !== false}
           aria-label={spec.enabled === false ? `Resume ${spec.name}` : `Pause ${spec.name}`}
           onClick={(e) => {
@@ -447,8 +458,11 @@ function PluginDetail({
   busy,
   onBack,
   onClose,
+  signInError,
   onAdd,
   onRemove,
+  onSignIn,
+  onSignOut,
 }: {
   spec: McpServerSpec;
   status: McpServerStatus | undefined;
@@ -456,8 +470,11 @@ function PluginDetail({
   busy: boolean;
   onBack: () => void;
   onClose: () => void;
+  signInError: string;
   onAdd: () => void;
   onRemove: () => void;
+  onSignIn: () => void;
+  onSignOut: () => void;
 }) {
   const [tools, setTools] = useState<{ name: string; description: string }[]>([]);
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -470,7 +487,8 @@ function PluginDetail({
     void window.halo.pluginTools(spec.id).then(setTools);
   }, [spec.id, installed, status?.state]);
 
-  const command = [spec.command, ...spec.args].join(' ');
+  const command = spec.url ?? [spec.command, ...spec.args].join(' ');
+  const hosted = spec.remote === true || status?.hosted === true;
 
   return (
     <div className="plugins">
@@ -509,14 +527,39 @@ function PluginDetail({
           </div>
         )}
 
-        <div className="section-label">{spec.remote ? 'Connector' : 'Server'}</div>
+        {installed && status?.state === 'needs_sign_in' && (
+          <div className="card plugin-detail__sign-in">
+            <div className="setting-row__text">
+              <div>Sign in to {spec.name}</div>
+              <div className="setting-row__desc">
+                {busy ? 'Finish in your browser. Halo is waiting for you to come back.' : `Opens ${spec.name}'s own page in your browser. Halo never sees your password; what it is given is sealed on this computer.`}
+              </div>
+              {signInError && !busy && (
+                <div className="setup__error" role="alert">
+                  {signInError}
+                </div>
+              )}
+            </div>
+            <button className="btn" data-variant="primary" disabled={busy} onClick={onSignIn}>
+              {busy ? 'Waiting…' : 'Sign in'}
+            </button>
+          </div>
+        )}
+
+        <div className="section-label">{hosted ? 'Connector' : 'Server'}</div>
         <div className="card plugin-detail__server">
           <div className="setting-row">
             <div className="setting-row__text">
-              <div>{spec.remote ? 'Hosted, bridged over the network' : 'Runs on this machine'}</div>
+              <div>{hosted ? 'Runs on its own servers. What a bot sends it leaves this computer.' : 'Runs on this computer'}</div>
               <div className="setting-row__desc plugin-detail__command">{command}</div>
             </div>
-            <span className="setting-row__desc">{spec.remote ? 'Remote' : 'Local'}</span>
+            {hosted && status?.state === 'ready' ? (
+              <button className="btn" onClick={onSignOut}>
+                Sign out
+              </button>
+            ) : (
+              <span className="setting-row__desc">{hosted ? 'Hosted' : 'Local'}</span>
+            )}
           </div>
           {(spec.requires ?? []).map((field) => (
             <div className="setting-row" key={field.key}>
@@ -589,13 +632,14 @@ function PluginSetup({
   });
 
   const secretKeys = new Set((spec.requires ?? []).map((f) => f.key));
-  const complete = fields.every((field) => values[field.key]?.trim());
+  const complete = fields.every((field) => field.optional || values[field.key]?.trim());
 
   const save = () => {
     const env: Record<string, string> = {};
     const config: Record<string, string> = {};
     for (const field of fields) {
       const value = values[field.key]?.trim() ?? '';
+      if (!value) continue;
       if (secretKeys.has(field.key)) env[field.key] = value;
       else config[field.key] = value;
     }
@@ -603,8 +647,8 @@ function PluginSetup({
   };
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
-      <div className="modal modal--small" role="dialog" aria-label={`Set up ${spec.name}`}>
+    <Dialog label={`Set up ${spec.name}`} className="modal--small" onClose={onCancel}>
+      <>
         <div className="modal__body">
           <h2>Plugin Setup</h2>
           <p className="setting-row__desc" style={{ marginTop: -12 }}>
@@ -613,7 +657,10 @@ function PluginSetup({
           </p>
           {fields.map((field) => (
             <div className="field" key={field.key}>
-              <label htmlFor={`setup-${field.key}`}>{field.label}</label>
+              <label htmlFor={`setup-${field.key}`}>
+                {field.label}
+                {field.optional && ' (optional)'}
+              </label>
               <input
                 id={`setup-${field.key}`}
                 className="input"
@@ -638,8 +685,8 @@ function PluginSetup({
             </button>
           </div>
         </div>
-      </div>
-    </div>
+      </>
+    </Dialog>
   );
 }
 
@@ -680,8 +727,7 @@ function CustomServerForm({
   const submit = async () => {
     setError('');
     if (mode === 'json' || mode === 'url') {
-      // A remote server is a bridged one, and the paste path already knows how to bridge it, so the
-      // URL form hands it the same shape rather than writing the mcp-remote command line twice.
+      // The paste path already knows what to do with an address, so the URL form hands it the same shape.
       const text = mode === 'json' ? json : JSON.stringify({ mcpServers: { [name.trim()]: { url: url.trim() } } });
       setBusy(true);
       const result = await onJson(text);
@@ -709,8 +755,8 @@ function CustomServerForm({
   ].join('\n');
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
-      <div className="modal modal--small" role="dialog" aria-label="Add a server">
+    <Dialog label="Add a server" className="modal--small" onClose={onCancel}>
+      <>
         <div className="modal__body">
           <h2>Add a server</h2>
           <p className="setting-row__desc" style={{ marginTop: -12 }}>
@@ -744,7 +790,7 @@ function CustomServerForm({
               />
               <div className="setting-row__desc">
                 The snippet from the server’s own README — the one written for Claude Desktop, Cursor or VS Code.
-                Several servers in one block are all added. A <code>url</code> server is bridged for you.
+                Several servers in one block are all added.
               </div>
             </div>
           ) : (
@@ -771,8 +817,7 @@ function CustomServerForm({
                     onChange={(e) => setUrl(e.target.value)}
                   />
                   <div className="setting-row__desc">
-                    A hosted server, bridged to stdio by <code>mcp-remote</code>. If it signs you in, the bridge
-                    opens the browser window itself.
+                    A hosted server. If it wants you signed in, Halo opens its page in your browser.
                   </div>
                 </div>
               ) : (
@@ -828,7 +873,7 @@ function CustomServerForm({
             </button>
           </div>
         </div>
-      </div>
-    </div>
+      </>
+    </Dialog>
   );
 }

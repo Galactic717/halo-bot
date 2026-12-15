@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { boxHelper, confineBox, confinementProblem, forgetBox, verifyConfinement } from './box.ts';
+import { botOn } from './fixtures/scripted.ts';
 import { runShell } from './tools.ts';
 
 /**
@@ -145,16 +146,13 @@ test('a box has no network unless the bot is given it', { skip, timeout: 60_000 
 });
 
 test("a deleted bot's container goes with it", { skip }, () => {
-  const packages = join(process.env.LOCALAPPDATA ?? '', 'Packages');
-  // Windows lower-cases the profile folder's name.
-  const containers = () => new Set(readdirSync(packages).filter((name) => name.toLowerCase().startsWith('halo.box.')));
-  const before = containers();
   const box = newBox();
-  inBox(box, 'Write-Output ready');
-  const created = [...containers()].filter((name) => !before.has(name));
-  assert.equal(created.length, 1, 'using a box creates exactly one container profile');
+  // Asked of the box itself: counting the containers of the whole machine also counts the neighbours'.
+  const own = inBox(box, '$env:LOCALAPPDATA').replace(/\\AC$/, '');
+  assert.match(own, /\\Packages\\halo\.box\.[0-9a-f]+$/i);
+  assert.equal(existsSync(own), true);
   forgetBox(box);
-  assert.equal(containers().has(created[0]!), false);
+  assert.equal(existsSync(own), false);
 });
 
 /** A box nested the way the app nests one, under folders the container may not look at. */
@@ -196,4 +194,53 @@ test('a bot can rename, move and delete files in its own box, the host\'s and it
   assert.doesNotMatch(out, /denied/i, out);
   assert.deepEqual(readdirSync(box).filter((n) => !n.startsWith('.')).sort(), ['kept.txt', 'logs']);
   assert.deepEqual(readdirSync(join(box, 'logs')).sort(), ['a.log', 'b.log']);
+});
+
+const SOURCE = 'ім’я,місто\nОлена,Київ\nАндрій,Львів\n';
+const ROUND_TRIP =
+  "$l = Get-Content a.csv; $l | Set-Content b.csv; (Import-Csv a.csv)[1].'місто' | Add-Content b.csv; (Get-Content wide.txt) + '!' | Add-Content b.csv; " +
+  "$env:HALO_T = 'ok'; Get-Content env:HALO_T; (Select-String -Path a.csv -Pattern 'Львів').Line";
+
+function encodingFolder(dir: string): string {
+  writeFileSync(join(dir, 'a.csv'), SOURCE);
+  writeFileSync(join(dir, 'wide.txt'), Buffer.from('﻿Їжак', 'utf16le'));
+  return dir;
+}
+
+/** Reading in one encoding and writing in the other turned every list in Ukrainian into nonsense, for good. */
+function survived(dir: string, out: string) {
+  assert.equal(readFileSync(join(dir, 'b.csv'), 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'), `${SOURCE}Львів\nЇжак!\n`);
+  assert.match(out, /ok\s+Андрій,Львів/);
+}
+
+test('text that is not Latin survives being read and written by a command in the box', { skip }, () => {
+  const box = encodingFolder(newBox());
+  survived(box, inBox(box, ROUND_TRIP));
+});
+
+test('and by one on the user\'s computer', { skip: process.platform !== 'win32' }, async () => {
+  const dir = encodingFolder(mkdtempSync(join(tmpdir(), 'halo-enc-')));
+  survived(dir, (await runShell(ROUND_TRIP, dir, new AbortController().signal)).out);
+});
+
+test('a long line comes back as one line', { skip }, async () => {
+  const box = newBox();
+  writeFileSync(join(box, 'server.log'), `10:07:11 WARN order 7391 rejected ${'and more '.repeat(20)}end\n`);
+  const { out } = await runShell('Select-String -Path server.log -Pattern 7391; Get-ChildItem', box, new AbortController().signal, 20_000, { dir: box });
+  // It used to be cut at 120 characters: "10:07" on one line and ":11 WARN" on the next.
+  assert.match(out, /server\.log:1:10:07:11 WARN order 7391 rejected .* end/);
+  assert.doesNotMatch(out, /[ \t]{20,}\r?\n/, 'and a table is not padded out to the width of the window');
+});
+
+test('a file a command made is on its card, so it can be opened from the chat', { skip }, async () => {
+  const bot = await botOn([{ calls: [{ name: 'Shell', args: { command: "'a,b' | Set-Content totals.csv" } }] }, { text: 'Done.' }]);
+  const box = bot.store.boxDir(bot.agent.id);
+  made.push(box);
+  try {
+    writeFileSync(join(box, 'old.csv'), 'x');
+    await bot.say('Write the totals.');
+    assert.deepEqual(bot.store.transcript(bot.agent.id).flatMap((m) => m.toolCalls ?? []).map((c) => c.files), [['totals.csv']]);
+  } finally {
+    bot.close();
+  }
 });

@@ -12,6 +12,7 @@ import {
   type ChatMessage,
   type ToolSchema,
 } from './provider.ts';
+import { goesRound } from './runaway.ts';
 import { DEFAULT_SETTINGS } from './store.ts';
 import { findTools, TOOLS } from './tools.ts';
 
@@ -162,6 +163,50 @@ test('a rate-limited model hands the call to the next fallback, and says which o
     assert.equal(result.model, 'calm:free');
     assert.deepEqual(seen, ['busy:free', 'calm:free']);
   } finally {
+    server.close();
+  }
+});
+
+test('a text that goes round is told from one that is only repetitive', () => {
+  assert.equal(goesRound(`Let me see. ${'Wait, the order is not there. I will look at the log again. '.repeat(80)}`), true);
+  assert.equal(goesRound(`${'.'.repeat(5000)}`), true);
+  const table = Array.from({ length: 400 }, (_, i) => `| ${i} | lamp | 40.00 | paid |`).join('\n');
+  assert.equal(goesRound(table), false, 'rows that differ in a number');
+  assert.equal(goesRound('Wait, I will look at the log again. '.repeat(20)), false, 'not for long yet');
+});
+
+test('a model lost in thought is cut off and asked again without any', async () => {
+  const asked: { thinking: unknown; closed: boolean }[] = [];
+  const server = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += String(chunk);
+    const body = JSON.parse(raw) as { chat_template_kwargs?: { enable_thinking?: boolean } };
+    const seen = { thinking: body.chat_template_kwargs?.enable_thinking, closed: false };
+    asked.push(seen);
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    const send = (delta: object) => res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta }] })}\n\n`);
+    if (asked.length === 2) {
+      send({ content: 'It costs 40.' });
+      return void res.end('data: [DONE]\n\n');
+    }
+    let n = 0;
+    const timer = setInterval(() => send({ reasoning_content: `Thought ${n++}: let me look at that once more from another side. `.repeat(4) }), 1);
+    res.on('close', () => {
+      clearInterval(timer);
+      seen.closed = true;
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as { port: number };
+  // A server that says it is llama.cpp by where it is.
+  const provider = { ...DEFAULT_SETTINGS.provider, baseUrl: `http://127.0.0.1:${port}/v1`, model: 'm' };
+  try {
+    const result = await chat(provider, [{ role: 'user', content: 'What does it cost?' }], [], () => {});
+    assert.equal(result.text, 'It costs 40.');
+    assert.deepEqual(asked.map((a) => a.thinking), [undefined, false]);
+    assert.equal(asked[0]!.closed, true, 'and the server was told to stop writing');
+  } finally {
+    server.closeAllConnections();
     server.close();
   }
 });

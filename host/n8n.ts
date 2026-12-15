@@ -183,11 +183,15 @@ export async function runWorkflow(
   const path = input.path.trim().replace(/^\/+/, '');
   if (!path) throw new N8nError('Give the webhook path from the workflow’s Webhook node.');
   const prefix = input.test ? 'webhook-test' : 'webhook';
-  const url = /^https?:\/\//i.test(input.path) ? input.path : `${n8nRoot(settings.n8n.baseUrl)}/${prefix}/${path}`;
+  const root = n8nRoot(settings.n8n.baseUrl);
+  const url = /^https?:\/\//i.test(path) ? path : `${root}/${prefix}/${path}`;
+  // The whole address is fine when it is this n8n's. Any other server is not what the user said yes to.
+  if (URL.parse(url)?.origin !== new URL(root).origin) throw new N8nError(`${path} is not on the user's n8n (${root}). Give the webhook path only.`);
   const method = (input.method ?? 'POST').toUpperCase();
   const response = await fetch(url, {
     method,
-    ...(method === 'GET' || !input.body
+    redirect: 'manual',
+    ...(method === 'GET' || method === 'HEAD' || !input.body
       ? {}
       : { headers: { 'content-type': 'application/json' }, body: input.body }),
     ...(signal ? { signal } : {}),

@@ -14,7 +14,7 @@
    recorded. llama.cpp quirks (stream_options, missing tool_calls) handled, not assumed away.
 5. Irreversible actions stop for a human; the audit row exists before the action; bots stay out of each
    other's logins; anything from web/files/other bots arrives fenced as data.
-6. Builds and runs on Windows. `npm run typecheck`, `npm test`, `npm run verify` green.
+6. Builds and runs on Windows. `npm run typecheck`, `npm run lint`, `npm test`, `npm run verify`, `npm run verify:browser` green.
 7. README / Setup / About say what this build actually does.
 
 ## Layout
@@ -23,22 +23,25 @@
   models. `tools.ts` puts the tool table together from the area modules in `tools/`. `prompt.ts` builds the system prompt. `policy.ts` decides,
   `audit.ts` records (hash-chained), `fence.ts` marks untrusted text, `box.ts` + `native/halo-box`
   confine a bot's shell in its own AppContainer.
-- `electron/` — main process, per-bot browser partition (`computer.ts`), IPC.
-- `src/` — React renderer.
+- `electron/` — main process, IPC, per-bot browser (`computer.ts`, `page.ts`), local models, phone, box files.
+- `src/` — React renderer. Conversations live in `conversations.ts`, outside React, so a streaming bot redraws one message.
+- `host/shelltext.ts` splits a PowerShell command; the gate, the floor and the review all read it through that.
 - `android/` — Kotlin port. **Frozen**: it does not have the small-model path or the provider work of
   2026-09-27. Do not claim parity.
 - `scripts/verify.mts` — scripted-model end-to-end checks of the gate, fence, floor and a real job.
-- `scripts/job.mts` — the same real job against a live model (llama.cpp or OpenRouter).
+- `scripts/browser.mjs` — the real browser against awkward pages.
+- `scripts/job.mts` + `evals/` — real jobs against a live model (llama.cpp or OpenRouter); `--tag hard` for the ones that still fail sometimes.
 
 ## Rules
 
-- npm is not on the Bash tool PATH here — run npm through PowerShell.
+- npm may be off the Bash tool PATH: add the Node folder, or use PowerShell.
+- A test window pops up on the owner's screen and they will click in it. Start test copies with `--hidden` and their own `--user-data-dir`; never touch `%APPDATA%\Halo Bot`.
 - Commits are authored by the owner only: no Co-Authored-By / "Generated with" lines.
 - Never print or commit keys. OpenRouter key: `D:\openrouterAPI.md` → env `OPENROUTER_API_KEY` at run time.
-- llama.cpp, small: `D:\llm\llama.cpp\llama-server.exe -m D:\llm\gemma-4-E4B-it-Q4_0.gguf -c 16384 -ngl 99 --jinja --port 8080`.
-- llama.cpp, the one that does the jobs: `… -m E:\llm\gemma-4-26B-A4B-it\gemma-4-26B-A4B-it-UD-IQ4_XS.gguf -c 16384 -ngl 99 --n-cpu-moe 24 --jinja -np 1 --port 8080`
-  (5.4 GB VRAM, ~27 tok/s prefill, ~5–9 tok/s generation). Prefill is the cost: never put anything that
-  changes per step into the system prompt — llama.cpp reuses its cache only up to the first differing token.
+- Local models on the desktop PC: launchers in `%LOCALAPPDATA%\Programs\llama.cpp\*.bat|*.cmd`, run with `--no-pause`; Gemma 4 26B
+  answers on :9934. Stop only a server you started.
+- The front of the prompt is the cost on a local model: never put anything that changes per step into the system prompt, because
+  llama.cpp reuses its cache only up to the first differing token.
 - OpenRouter free models only (`:free`); 50 requests/day on this account.
 - The owner's app data (`%APPDATA%\Halo Bot`) had its old bots moved to `_archive_2026-09-27\` on request —
   moved, not deleted.

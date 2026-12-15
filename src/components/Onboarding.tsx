@@ -72,7 +72,7 @@ const TEMPLATES: (NewBotInput & { blurb: string })[] = [
     title: 'Writes and runs code in its own box',
     description:
       'Scripts, builds and tests in its workspace, runs long jobs in the background, and reports what actually passed rather than what should have.',
-    personaId: 'senior',
+    personaId: 'terse',
     blurb: 'Code, builds, tests',
   },
   {

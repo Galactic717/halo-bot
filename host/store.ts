@@ -1,9 +1,11 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, readdirSync, rmSync, cpSync, renameSync } from 'node:fs';
+import { existsSync, mkdirSync, appendFileSync, readdirSync, rmSync, cpSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { Agent, Channel, Message, Routine, Settings, UsageRow } from './types.ts';
+import type { Agent, Channel, Message, Routine, Settings, Todo, UsageRow } from './types.ts';
 import { forgetBox } from './box.ts';
 import { omit } from './omit.ts';
+import { readJson, readLastLines, readLines, writeFileSafe, writeJson } from './files.ts';
+import { log } from './log.ts';
 
 // ponytail: flat JSON + JSONL transcripts. One user, a few thousand messages.
 // Swap in SQLite only when a single agent's transcript stops fitting in memory.
@@ -16,9 +18,10 @@ export const DEFAULT_SETTINGS: Settings = {
     toolMode: 'native',
     profile: 'auto',
     fallbackModels: [],
-    maxSteps: 24,
+    maxSteps: 60,
     helperModel: '',
-    contextBudget: 12000,
+    contextBudget: 0,
+    thinking: 'auto',
     vision: true,
     imageBaseUrl: '',
     imageModel: '',
@@ -34,8 +37,10 @@ export const DEFAULT_SETTINGS: Settings = {
   onboarded: false,
   minimizeToTray: true,
   rules: [],
-  webSearch: { enabled: true, endpoint: 'https://html.duckduckgo.com/html/?q=' },
+  webSearch: { enabled: true, endpoint: '' },
   n8n: { enabled: false, baseUrl: 'http://localhost:5678', apiKey: '' },
+  telegram: { enabled: false, token: '' },
+  localModels: { dir: '', autoStart: false, last: '' },
   plugins: [],
   sections: [],
 };
@@ -53,8 +58,16 @@ const SEALED = 'enc:v1:';
 
 /** Conversations kept in memory. Everything is on disk, so eviction only costs a re-read. */
 const TRANSCRIPT_CACHE_LIMIT = 12;
-/** Tool cards tick several times a second; rewriting the file for each one is the hot spot. */
+/** Tool cards tick several times a second, and every message touches its bot; both are written in batches. */
 const FLUSH_DELAY_MS = 200;
+/** Once this many lines of a transcript are corrections to earlier ones, the file is written afresh. */
+const PATCHES_BEFORE_REWRITE = 400;
+
+/** A correction to an earlier message, appended to the transcript instead of rewriting it. */
+interface MessagePatch {
+  patch: string;
+  set: Partial<Message>;
+}
 
 export class Store {
   readonly root: string;
@@ -64,7 +77,14 @@ export class Store {
   private transcripts = new Map<string, Message[]>();
   private llm = new Map<string, Record<string, unknown>[]>();
   private channels = new Map<string, Channel>();
-  private dirty = new Set<string>();
+  /** Corrections not on disk yet, per conversation and message. */
+  private patches = new Map<string, Map<string, Partial<Message>>>();
+  private patchLines = new Map<string, number>();
+  /** Bots and rooms whose last-activity time changed since it was last written. */
+  private touched = new Set<string>();
+  private channelsTouched = false;
+  /** Sealed values this profile could not open, kept as they were so a bad moment does not erase a key. */
+  private unopened = new Map<string, string>();
   private flushTimer: NodeJS.Timeout | null = null;
   private secrets: SecretCodec | undefined;
 
@@ -73,20 +93,27 @@ export class Store {
     this.root = root;
     this.secrets = secrets;
     mkdirSync(this.agentsDir, { recursive: true });
-    this.settings = this.unseal(this.readJson(this.settingsPath, DEFAULT_SETTINGS));
-    // merge so new setting keys appear after an upgrade
-    this.settings = {
+    const stored = readJson<Partial<Settings>>(this.settingsPath, {});
+    // Merged before anything looks inside, so a file from an older build, or one edited by hand, lacks
+    // nothing the rest of this class counts on.
+    this.settings = this.unseal({
       ...DEFAULT_SETTINGS,
-      ...this.settings,
-      provider: { ...DEFAULT_SETTINGS.provider, ...this.settings.provider },
-      n8n: { ...DEFAULT_SETTINGS.n8n, ...(this.settings.n8n ?? {}) },
-    };
+      ...stored,
+      provider: { ...DEFAULT_SETTINGS.provider, ...stored.provider },
+      n8n: { ...DEFAULT_SETTINGS.n8n, ...stored.n8n },
+      telegram: { ...DEFAULT_SETTINGS.telegram, ...stored.telegram },
+      localModels: { ...DEFAULT_SETTINGS.localModels, ...stored.localModels },
+      webSearch: { enabled: stored.webSearch?.enabled ?? true, endpoint: /duckduckgo\.com/.test(stored.webSearch?.endpoint ?? '') ? '' : (stored.webSearch?.endpoint ?? '') },
+      rules: stored.rules ?? [],
+      plugins: stored.plugins ?? [],
+      sections: stored.sections ?? [],
+    });
     // Seal on the first run that has a keychain, so a key written before this existed does not stay in the clear.
-    if (this.secrets && existsSync(this.settingsPath)) this.writeJson(this.settingsPath, this.seal(this.settings));
-    for (const r of this.readJson<Routine[]>(this.routinesPath, [])) this.routines.set(r.id, r);
-    for (const c of this.readJson<Channel[]>(this.channelsPath, [])) this.channels.set(c.id, c);
+    if (this.secrets && existsSync(this.settingsPath)) writeJson(this.settingsPath, this.seal(this.settings));
+    for (const r of readJson<Routine[]>(this.routinesPath, [])) this.routines.set(r.id, r);
+    for (const c of readJson<Channel[]>(this.channelsPath, [])) this.channels.set(c.id, c);
     for (const id of this.listAgentIds()) {
-      const a = this.readJson<Agent | null>(join(this.agentsDir, id, 'agent.json'), null);
+      const a = readJson<Agent | null>(join(this.agentsDir, id, 'agent.json'), null);
       if (a) this.agents.set(a.id, { ...a, status: 'idle', ...this.unsealAgent(a) });
     }
   }
@@ -105,44 +132,6 @@ export class Store {
     return readdirSync(this.agentsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
   }
 
-  /**
-   * Reads a JSON file, and never turns a bad read into a silent permanent loss.
-   *
-   * The fallback is what keeps the app usable when a file cannot be parsed — but every one of these
-   * files is also written back later, so a single unreadable read used to mean the next write
-   * overwrote the real data with an empty list, and the only copy was gone. A file that exists and
-   * will not parse is moved aside instead: the app starts from the fallback exactly as before, the
-   * bytes are still on disk under `<name>.corrupt-<timestamp>`, and the next write lands on a name
-   * that is no longer holding anybody's data.
-   */
-  private readJson<T>(path: string, fallback: T): T {
-    if (!existsSync(path)) return fallback;
-    let raw: string;
-    try {
-      raw = readFileSync(path, 'utf8');
-    } catch {
-      // Locked or unreadable right now, which is not the same as damaged: leave it alone.
-      return fallback;
-    }
-    try {
-      return JSON.parse(raw) as T;
-    } catch {
-      try {
-        renameSync(path, `${path}.corrupt-${Date.now()}`);
-      } catch {
-        /* nothing more to do; the fallback still keeps the app running */
-      }
-      return fallback;
-    }
-  }
-
-  /** Write-then-rename: a crash mid-write leaves the old file intact instead of a half-written one. */
-  private writeJson(path: string, value: unknown) {
-    const tmp = `${path}.tmp`;
-    writeFileSync(tmp, JSON.stringify(value, null, 2), 'utf8');
-    renameSync(tmp, path);
-  }
-
   // ---- settings ----
   getSettings(): Settings { return this.settings; }
   saveSettings(next: Partial<Settings>): Settings {
@@ -151,31 +140,41 @@ export class Store {
       ...next,
       provider: { ...this.settings.provider, ...(next.provider ?? {}) },
       n8n: { ...this.settings.n8n, ...(next.n8n ?? {}) },
+      telegram: { ...this.settings.telegram, ...(next.telegram ?? {}) },
+      localModels: { ...this.settings.localModels, ...(next.localModels ?? {}) },
     };
-    this.writeJson(this.settingsPath, this.seal(this.settings));
+    writeJson(this.settingsPath, this.seal(this.settings));
     return this.settings;
   }
 
-  private mapSecrets(settings: Settings, fn: (value: string) => string): Settings {
+  private mapSecrets(settings: Settings, fn: (value: string, where: string) => string): Settings {
     if (!this.secrets) return settings;
+    const mapAll = (values: Record<string, string>, where: string) =>
+      Object.fromEntries(Object.entries(values).map(([k, v]) => [k, fn(v, `${where}.${k}`)]));
     return {
       ...settings,
-      provider: { ...settings.provider, apiKey: fn(settings.provider.apiKey) },
-      n8n: { ...settings.n8n, apiKey: fn(settings.n8n?.apiKey ?? '') },
-      plugins: settings.plugins.map((plugin) =>
-        plugin.env
-          ? { ...plugin, env: Object.fromEntries(Object.entries(plugin.env).map(([k, v]) => [k, fn(v)])) }
-          : plugin,
-      ),
+      provider: { ...settings.provider, apiKey: fn(settings.provider.apiKey, 'provider') },
+      n8n: { ...settings.n8n, apiKey: fn(settings.n8n.apiKey, 'n8n') },
+      telegram: { ...settings.telegram, token: fn(settings.telegram.token, 'telegram') },
+      plugins: settings.plugins.map((plugin) => ({
+        ...plugin,
+        ...(plugin.env ? { env: mapAll(plugin.env, `plugin.${plugin.id}`) } : {}),
+        ...(plugin.headers ? { headers: mapAll(plugin.headers, `plugin.${plugin.id}.header`) } : {}),
+      })),
     };
   }
 
   /** API keys and plugin credentials go to disk sealed; everything else stays readable. */
   private seal(settings: Settings): Settings {
-    return this.mapSecrets(settings, (value) => {
-      if (!value || value.startsWith(SEALED)) return value;
+    return this.mapSecrets(settings, (value, where) => {
+      if (value.startsWith(SEALED)) return value;
+      // Still unopened and nobody typed a new one: the sealed original goes back, not an empty string.
+      if (!value) return this.unopened.get(where) ?? value;
       try {
-        return `${SEALED}${this.secrets!.encrypt(value)}`;
+        const sealed = `${SEALED}${this.secrets!.encrypt(value)}`;
+        // Replaced: clearing the new one later must not bring the old one back.
+        this.unopened.delete(where);
+        return sealed;
       } catch {
         return value;
       }
@@ -183,12 +182,15 @@ export class Store {
   }
 
   private unseal(settings: Settings): Settings {
-    return this.mapSecrets(settings, (value) => {
-      if (!value || !value.startsWith(SEALED)) return value;
+    return this.mapSecrets(settings, (value, where) => {
+      if (!value.startsWith(SEALED)) return value;
       try {
         return this.secrets!.decrypt(value.slice(SEALED.length));
       } catch {
-        // A key sealed on another machine or profile cannot be recovered; an empty one asks to be re-entered.
+        // Sealed on another machine or profile, or the keychain is not ready yet. It reads as empty, so
+        // Settings asks for it again, and the sealed text stays on disk in case this was only a bad moment.
+        this.unopened.set(where, value);
+        log('warn', 'secret.unreadable', { where });
         return '';
       }
     });
@@ -258,21 +260,30 @@ export class Store {
     if (!cur) return undefined;
     const next = { ...cur, ...patch, id: cur.id };
     this.agents.set(id, next);
-    this.persistAgent(next);
+    // Status lives in memory only; a bot going from idle to working is not a change to its file.
+    if (Object.keys(patch).some((key) => key !== 'status')) this.persistAgent(next);
     return next;
   }
 
   deleteAgent(id: string) {
-    this.dirty.delete(id);
+    this.patches.delete(id);
+    this.touched.delete(id);
     this.agents.delete(id);
     this.transcripts.delete(id);
     // Its model history too, including the per-room copies. A cached one left behind would be written
     // back out by the next append and recreate the folder this call is deleting.
-    for (const key of [...this.llm.keys()]) if (key === id || key.startsWith(`${id}#`)) this.llm.delete(key);
+    for (const key of [...this.llm.keys()]) if (key === id || key.endsWith(`#${id}`)) this.llm.delete(key);
+    // Its side of every room it was in: the room stays, the bot's own copy of it does not.
+    for (const channel of this.channels.values()) {
+      rmSync(this.llmPath(channel.id, id), { force: true });
+      channel.memberIds = channel.memberIds.filter((member) => member !== id);
+    }
+    this.saveChannels();
     for (const r of [...this.routines.values()]) if (r.agentId === id) this.routines.delete(r.id);
     this.saveRoutines();
     forgetBox(this.boxDir(id));
-    rmSync(this.agentDir(id), { recursive: true, force: true });
+    // A command of its that was just stopped can hold the folder for a moment longer.
+    rmSync(this.agentDir(id), { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
   }
 
   private persistAgent(agent: Agent) {
@@ -280,7 +291,7 @@ export class Store {
     const rest = omit(agent, 'status');
     // The endpoint's Authorization header is a credential like any other: sealed before it reaches
     // disk, and re-sealed on every write so one written before a keychain existed does not stay clear.
-    this.writeJson(join(this.agentDir(agent.id), 'agent.json'), { ...rest, ...this.sealAgent(rest) });
+    writeJson(join(this.agentDir(agent.id), 'agent.json'), { ...rest, ...this.sealAgent(rest) });
   }
 
   private sealAgent(agent: Partial<Agent>): Partial<Agent> {
@@ -306,18 +317,33 @@ export class Store {
 
   touchAgent(id: string) {
     const a = this.agents.get(id);
-    if (a) { a.lastActivityAt = Date.now(); this.persistAgent(a); }
+    if (!a) return;
+    a.lastActivityAt = Date.now();
+    this.touched.add(id);
+    this.flushSoon();
   }
 
   // ---- transcript ----
-  private parseTranscript(path: string): Message[] {
-    const out: Message[] = [];
-    if (!existsSync(path)) return out;
-    for (const line of readFileSync(path, 'utf8').split('\n')) {
-      if (!line.trim()) continue;
-      try { out.push(JSON.parse(line) as Message); } catch { /* skip torn line */ }
+  /** The messages in a transcript file, with the corrections appended after them applied. */
+  private parseTranscript(path: string): { messages: Message[]; patchLines: number } {
+    const messages: Message[] = [];
+    const at = new Map<string, number>();
+    let patchLines = 0;
+    for (const line of readLines<Message | MessagePatch>(path)) {
+      if ('patch' in line) {
+        patchLines++;
+        const i = at.get(line.patch);
+        if (i !== undefined) messages[i] = { ...messages[i]!, ...line.set };
+      } else {
+        at.set(line.id, messages.length);
+        messages.push(line);
+      }
     }
-    return out;
+    // Nothing is running in a file. What says so was cut short with the app, and would spin for good.
+    messages.forEach((m, i) => {
+      if (m.toolCalls?.some((c) => c.status === 'running')) messages[i] = { ...m, toolCalls: m.toolCalls.map((c) => (c.status === 'running' ? { ...c, status: 'error', error: 'Halo was closed before it finished.' } : c)) };
+    });
+    return { messages, patchLines };
   }
 
   transcript(agentId: string): Message[] {
@@ -328,21 +354,59 @@ export class Store {
       this.transcripts.set(agentId, cached);
       return cached;
     }
-    const out = this.parseTranscript(this.transcriptPath(agentId));
-    this.transcripts.set(agentId, out);
+    const { messages, patchLines } = this.parseTranscript(this.transcriptPath(agentId));
+    this.transcripts.set(agentId, messages);
+    this.patchLines.set(agentId, patchLines);
     this.evictTranscripts();
-    return out;
+    return messages;
   }
 
   private evictTranscripts() {
     while (this.transcripts.size > TRANSCRIPT_CACHE_LIMIT) {
-      const oldest = [...this.transcripts.keys()].find((id) => !this.dirty.has(id));
+      const oldest = [...this.transcripts.keys()].find((id) => !this.patches.has(id));
       if (!oldest) return;
       this.transcripts.delete(oldest);
     }
   }
 
+  /** The last `limit` messages, or the ones just before a message already shown. */
+  page(conversationId: string, limit: number, before?: string): { messages: Message[]; more: boolean } {
+    const all = this.transcript(conversationId);
+    const found = before ? all.findIndex((m) => m.id === before) : -1;
+    const end = found >= 0 ? found : all.length;
+    const start = Math.max(0, end - limit);
+    return { messages: all.slice(start, end), more: start > 0 };
+  }
+
+  /**
+   * The last thing said in a conversation, for the list beside it. Read from the end of the file: the
+   * list used to parse every conversation in full before the window showed anything.
+   */
+  lastMessage(conversationId: string): Message | undefined {
+    const worthShowing = (m: Message) => Boolean(m.text.trim()) && !m.event;
+    const open = this.transcripts.get(conversationId);
+    if (open) return open.findLast(worthShowing);
+    const path = this.transcriptPath(conversationId);
+    for (const size of [32_768, 1_048_576]) {
+      // A reply that was streamed is an empty message and then a correction with the words in it.
+      const seen = new Map<string, Message>();
+      for (const line of readLastLines<Message | MessagePatch>(path, size)) {
+        if (!('patch' in line)) seen.set(line.id, line);
+        else if (seen.has(line.patch)) seen.set(line.patch, { ...seen.get(line.patch)!, ...line.set });
+      }
+      const last = [...seen.values()].findLast(worthShowing);
+      if (last) return last;
+    }
+    return undefined;
+  }
+
+  /** A bot still finishing in a room that was deleted must not bring its folder back. */
+  private exists(conversationId: string) {
+    return this.agents.has(conversationId) || this.channels.has(conversationId);
+  }
+
   appendMessage(msg: Message): Message {
+    if (!this.exists(msg.agentId)) return msg;
     const list = this.transcript(msg.agentId);
     list.push(msg);
     mkdirSync(this.agentDir(msg.agentId), { recursive: true });
@@ -353,37 +417,68 @@ export class Store {
   }
 
   /**
-   * Patches a message in place. The file rewrite is coalesced, because a running tool card ticks
-   * several times a second and each rewrite costs the whole transcript.
-   * ponytail: 200ms of tool-card status is the most a crash can lose; move to SQLite if that stops being true.
+   * Corrects a message that is already in the transcript: a tool card that finished, a reaction.
+   *
+   * The correction is appended, in batches, rather than the file rewritten: a running tool card ticks
+   * several times a second, and rewriting months of conversation for each tick is both the slowest
+   * thing this app did and the moment a crash could cost all of it.
    */
   updateMessage(agentId: string, messageId: string, patch: Partial<Message>) {
+    if (!this.exists(agentId)) return;
     const list = this.transcript(agentId);
-    const i = list.findIndex((m) => m.id === messageId);
+    const i = list.findLastIndex((m) => m.id === messageId);
     if (i < 0) return;
     list[i] = { ...list[i]!, ...patch };
-    this.dirty.add(agentId);
+    const pending = this.patches.get(agentId) ?? new Map<string, Partial<Message>>();
+    pending.set(messageId, { ...pending.get(messageId), ...patch });
+    this.patches.set(agentId, pending);
+    this.flushSoon();
+  }
+
+  private flushSoon() {
     if (this.flushTimer) return;
     this.flushTimer = setTimeout(() => this.flush(), FLUSH_DELAY_MS);
     this.flushTimer.unref?.();
   }
 
-  /** Writes out every coalesced transcript patch. Safe to call at any time. */
+  /** Writes out everything that was batched. Safe to call at any time. */
   flush() {
     if (this.flushTimer) {
       clearTimeout(this.flushTimer);
       this.flushTimer = null;
     }
-    for (const id of this.dirty) this.rewriteTranscript(id);
-    this.dirty.clear();
+    for (const [id, pending] of this.patches) {
+      const lines = (this.patchLines.get(id) ?? 0) + pending.size;
+      if (lines > PATCHES_BEFORE_REWRITE) {
+        this.rewriteTranscript(id);
+        continue;
+      }
+      const text = [...pending].map(([patch, set]) => JSON.stringify({ patch, set } satisfies MessagePatch)).join('\n');
+      mkdirSync(this.agentDir(id), { recursive: true });
+      appendFileSync(this.transcriptPath(id), `${text}\n`, 'utf8');
+      this.patchLines.set(id, lines);
+    }
+    this.patches.clear();
+    for (const id of this.touched) {
+      const agent = this.agents.get(id);
+      if (agent) this.persistAgent(agent);
+    }
+    this.touched.clear();
+    if (this.channelsTouched) this.saveChannels();
   }
 
   private rewriteTranscript(conversationId: string) {
     const list = this.transcripts.get(conversationId);
     if (!list) return;
     mkdirSync(this.agentDir(conversationId), { recursive: true });
-    writeFileSync(this.transcriptPath(conversationId), list.map((m) => JSON.stringify(m)).join('\n') + '\n', 'utf8');
+    writeFileSafe(this.transcriptPath(conversationId), list.map((m) => `${JSON.stringify(m)}\n`).join(''));
+    this.patchLines.set(conversationId, 0);
   }
+
+  // ---- the plan a bot keeps ----
+  private todosPath(id: string) { return join(this.agentDir(id), 'todos.json'); }
+  todos(agentId: string): Todo[] { return readJson<Todo[]>(this.todosPath(agentId), []); }
+  saveTodos(agentId: string, todos: Todo[]) { writeJson(this.todosPath(agentId), todos); }
 
   // ---- usage ----
   private get usagePath() { return join(this.root, 'usage.jsonl'); }
@@ -394,22 +489,20 @@ export class Store {
   }
 
   usage(sinceMs: number): UsageRow[] {
-    if (!existsSync(this.usagePath)) return [];
-    const rows: UsageRow[] = [];
-    for (const line of readFileSync(this.usagePath, 'utf8').split('\n')) {
-      if (!line.trim()) continue;
-      try {
-        const row = JSON.parse(line) as UsageRow;
-        if (row.at >= sinceMs) rows.push(row);
-      } catch { /* skip torn line */ }
-    }
-    return rows;
+    return readLines<UsageRow>(this.usagePath).filter((row) => row.at >= sinceMs);
+  }
+
+  /** Drops rows older than the longest period Usage can show, once there are enough to matter. */
+  trimUsage(maxBytes = 4 * 1024 * 1024) {
+    if (!existsSync(this.usagePath) || statSync(this.usagePath).size < maxBytes) return;
+    const kept = this.usage(Date.now() - 92 * 86_400_000);
+    writeFileSafe(this.usagePath, kept.map((row) => `${JSON.stringify(row)}\n`).join(''));
   }
 
   deleteMessage(conversationId: string, messageId: string) {
     const list = this.transcript(conversationId).filter((m) => m.id !== messageId);
     this.transcripts.set(conversationId, list);
-    this.dirty.delete(conversationId);
+    this.patches.delete(conversationId);
     this.rewriteTranscript(conversationId);
   }
 
@@ -423,7 +516,7 @@ export class Store {
     const ids = [...this.agents.keys(), ...this.channels.keys()];
     const hits: { conversationId: string; message: Message }[] = [];
     for (const id of ids) {
-      const messages = this.transcripts.get(id) ?? this.parseTranscript(this.transcriptPath(id));
+      const messages = this.transcripts.get(id) ?? this.parseTranscript(this.transcriptPath(id)).messages;
       for (const message of messages) {
         if (!message.text.toLowerCase().includes(needle)) continue;
         hits.push({ conversationId: id, message });
@@ -442,27 +535,22 @@ export class Store {
     const key = suffix ? `${agentId}#${suffix}` : agentId;
     const cached = this.llm.get(key);
     if (cached) return cached;
-    const out: Record<string, unknown>[] = [];
-    const path = this.llmPath(agentId, suffix);
-    if (existsSync(path)) {
-      for (const line of readFileSync(path, 'utf8').split('\n')) {
-        if (!line.trim()) continue;
-        try { out.push(JSON.parse(line)); } catch { /* skip torn line */ }
-      }
-    }
+    const out = readLines<Record<string, unknown>>(this.llmPath(agentId, suffix));
     this.llm.set(key, out);
     return out;
   }
 
   /** Replaces a conversation's model history, used after compaction. */
   replaceLlmHistory(agentId: string, messages: Record<string, unknown>[], suffix?: string) {
+    if (!this.exists(agentId)) return;
     const key = suffix ? `${agentId}#${suffix}` : agentId;
     this.llm.set(key, [...messages]);
     mkdirSync(this.agentDir(agentId), { recursive: true });
-    writeFileSync(this.llmPath(agentId, suffix), messages.map((m) => JSON.stringify(m)).join('\n') + '\n', 'utf8');
+    writeFileSafe(this.llmPath(agentId, suffix), messages.map((m) => `${JSON.stringify(m)}\n`).join(''));
   }
 
   appendLlm(agentId: string, msg: Record<string, unknown>, suffix?: string) {
+    if (!this.exists(agentId)) return;
     this.llmHistory(agentId, suffix).push(msg);
     mkdirSync(this.agentDir(agentId), { recursive: true });
     appendFileSync(this.llmPath(agentId, suffix), `${JSON.stringify(msg)}\n`, 'utf8');
@@ -499,19 +587,26 @@ export class Store {
   }
 
   deleteChannel(id: string) {
-    this.dirty.delete(id);
+    this.patches.delete(id);
     this.channels.delete(id);
     this.transcripts.delete(id);
+    for (const key of [...this.llm.keys()]) if (key.startsWith(`${id}#`)) this.llm.delete(key);
     this.saveChannels();
     rmSync(this.agentDir(id), { recursive: true, force: true });
   }
 
   touchChannel(id: string) {
     const c = this.channels.get(id);
-    if (c) { c.lastActivityAt = Date.now(); this.saveChannels(); }
+    if (!c) return;
+    c.lastActivityAt = Date.now();
+    this.channelsTouched = true;
+    this.flushSoon();
   }
 
-  private saveChannels() { this.writeJson(this.channelsPath, [...this.channels.values()]); }
+  private saveChannels() {
+    this.channelsTouched = false;
+    writeJson(this.channelsPath, [...this.channels.values()]);
+  }
 
   // ---- routines ----
   listRoutines(): Routine[] { return [...this.routines.values()]; }
@@ -522,5 +617,5 @@ export class Store {
     return r;
   }
   deleteRoutine(id: string) { this.routines.delete(id); this.saveRoutines(); }
-  private saveRoutines() { this.writeJson(this.routinesPath, [...this.routines.values()]); }
+  private saveRoutines() { writeJson(this.routinesPath, [...this.routines.values()]); }
 }

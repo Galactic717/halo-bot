@@ -1,4 +1,5 @@
 import type { WebContents } from 'electron';
+import { WORLD } from './page';
 
 export interface TeachEvent {
   kind: 'click' | 'input' | 'key' | 'navigate';
@@ -13,8 +14,13 @@ export interface TeachEvent {
 /**
  * Recorder injected into the bot's browser while the user demonstrates a task.
  * It only collects what a step needs — never the contents of a password field.
+ *
+ * It runs out of the page's sight, counts only what a person did, and signs each line with a word made
+ * up for this recording. A page could otherwise write itself into the skill the bot learns.
  */
-const RECORDER = `(() => {
+const recorder = (tag: string) => `(() => {
+  // A second recording of the same page keeps the listeners and changes the word they sign with.
+  window.__haloTag = '${tag}';
   if (window.__haloRec) return 'already';
   window.__haloRec = [];
   const clean = (s) => (s || '').replace(/\\s+/g, ' ').trim();
@@ -37,11 +43,12 @@ const RECORDER = `(() => {
     const full = Object.assign({ at: Date.now(), url: location.href }, event);
     window.__haloRec.push(full);
     // Streamed out immediately: a click that navigates would otherwise be lost with its page.
-    try { console.log('__HALO_REC__' + JSON.stringify(full)); } catch (e) {}
+    try { console.log(window.__haloTag + JSON.stringify(full)); } catch (e) {}
   };
   document.addEventListener(
     'click',
     (ev) => {
+      if (!ev.isTrusted) return;
       const target = ev.target;
       const el = (target.closest && target.closest('a,button,input,select,[role=button],[role=link],label,summary')) || target;
       push({ kind: 'click', selector: selectorFor(el), text: clean(el.innerText || el.value || '').slice(0, 60) });
@@ -51,6 +58,7 @@ const RECORDER = `(() => {
   document.addEventListener(
     'change',
     (ev) => {
+      if (!ev.isTrusted) return;
       const el = ev.target;
       if (!el || !el.matches || !el.matches('input,textarea,select')) return;
       const secret = el.type === 'password';
@@ -61,7 +69,7 @@ const RECORDER = `(() => {
   document.addEventListener(
     'keydown',
     (ev) => {
-      if (ev.key !== 'Enter') return;
+      if (!ev.isTrusted || ev.key !== 'Enter') return;
       push({ kind: 'key', key: 'Enter', selector: selectorFor(ev.target) });
     },
     true,
@@ -69,21 +77,19 @@ const RECORDER = `(() => {
   return 'ok';
 })()`;
 
-export async function injectRecorder(wc: WebContents): Promise<void> {
+export async function injectRecorder(wc: WebContents, tag: string): Promise<void> {
   try {
-    await wc.executeJavaScript(RECORDER, true);
+    await wc.executeJavaScriptInIsolatedWorld(WORLD, [{ code: recorder(tag) }]);
   } catch {
     /* page is mid-navigation; the next did-finish-load re-injects */
   }
 }
 
-export const RECORD_PREFIX = '__HALO_REC__';
-
-/** Parses one console line the recorder emitted; returns null for ordinary page logs. */
-export function parseRecordedLine(message: string): TeachEvent | null {
-  if (!message.startsWith(RECORD_PREFIX)) return null;
+/** Parses one console line the recorder emitted; returns null for anything the page logged. */
+export function parseRecordedLine(message: string, tag: string): TeachEvent | null {
+  if (!message.startsWith(tag)) return null;
   try {
-    return JSON.parse(message.slice(RECORD_PREFIX.length)) as TeachEvent;
+    return JSON.parse(message.slice(tag.length)) as TeachEvent;
   } catch {
     return null;
   }
@@ -91,10 +97,7 @@ export function parseRecordedLine(message: string): TeachEvent | null {
 
 export async function drainRecorder(wc: WebContents): Promise<TeachEvent[]> {
   try {
-    const raw = (await wc.executeJavaScript(
-      'JSON.stringify(window.__haloRec ? window.__haloRec.splice(0) : [])',
-      true,
-    )) as string;
+    const raw = (await wc.executeJavaScriptInIsolatedWorld(WORLD, [{ code: 'JSON.stringify(window.__haloRec ? window.__haloRec.splice(0) : [])' }])) as string;
     return JSON.parse(raw) as TeachEvent[];
   } catch {
     return [];

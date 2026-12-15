@@ -64,6 +64,7 @@ function tokenize(source: string): Token[] {
     if (/[0-9]/.test(ch)) {
       let text = '';
       while (i < source.length && /[0-9.]/.test(source[i]!)) text += source[i++];
+      if (!/^\d+(?:\.\d+)?$/.test(text)) throw new ExpressionError(`${text} is not a number`);
       tokens.push({ type: 'number', text });
       continue;
     }
@@ -204,7 +205,7 @@ const FUNCTIONS: Record<string, (...args: Value[]) => Value> = {
 function lookup(context: Record<string, unknown>, path: string[]): Value {
   let cursor: unknown = context;
   for (const step of path) {
-    if (cursor === null || typeof cursor !== 'object') return undefined;
+    if (cursor === null || typeof cursor !== 'object' || !Object.hasOwn(cursor, step)) return undefined;
     cursor = (cursor as Record<string, unknown>)[step];
   }
   if (cursor === null || cursor === undefined) return undefined;
@@ -225,7 +226,7 @@ function evaluate(node: Node, context: Record<string, unknown>): Value {
     case 'not':
       return !truthy(evaluate(node.operand, context));
     case 'call': {
-      const fn = FUNCTIONS[node.name];
+      const fn = Object.hasOwn(FUNCTIONS, node.name) ? FUNCTIONS[node.name] : undefined;
       if (!fn) throw new ExpressionError(`there is no function called ${node.name}`);
       return fn(...node.args.map((arg) => evaluate(arg, context)));
     }

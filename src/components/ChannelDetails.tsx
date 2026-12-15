@@ -7,11 +7,12 @@ interface ChannelDetailsProps {
   channel: Channel;
   members: Agent[];
   allAgents: Agent[];
+  onOpen: (id: string) => void;
   onClose: () => void;
-  onDelete: () => Promise<void>;
+  onDelete: () => void;
 }
 
-export function ChannelDetails({ channel, members, allAgents, onClose, onDelete }: ChannelDetailsProps) {
+export function ChannelDetails({ channel, members, allAgents, onOpen, onClose, onDelete }: ChannelDetailsProps) {
   const [adding, setAdding] = useState(false);
   const candidates = allAgents.filter((a) => !channel.memberIds.includes(a.id));
 
@@ -30,8 +31,10 @@ export function ChannelDetails({ channel, members, allAgents, onClose, onDelete 
           <div className="section-label">Members</div>
           {members.map((member) => (
             <div className="member-row" key={member.id}>
-              <Avatar agent={member} size={26} showStatus />
-              <span style={{ flex: 1 }}>{member.name}</span>
+              <button className="routine__open" onClick={() => onOpen(member.id)}>
+                <Avatar agent={member} size={26} showStatus />
+                <span>{member.name}</span>
+              </button>
               <button
                 className="icon-button"
                 aria-label={`Remove ${member.name}`}
@@ -72,7 +75,7 @@ export function ChannelDetails({ channel, members, allAgents, onClose, onDelete 
           className="btn"
           data-variant="danger"
           onClick={() => {
-            if (confirm(`Delete the channel "${channel.name}"? The bots themselves stay.`)) void onDelete();
+            if (confirm(`Delete the channel "${channel.name}"? The bots themselves stay.`)) onDelete();
           }}
         >
           <TrashIcon /> Delete channel

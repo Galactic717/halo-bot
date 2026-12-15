@@ -1,6 +1,6 @@
 # Contributing
 
-Keep changes focused, and make them true on both platforms.
+Keep changes focused. The desktop app is the product; `android/` is frozen (see [docs/ANDROID.md](docs/ANDROID.md)).
 
 ## Run it
 
@@ -11,8 +11,8 @@ npm run dev        # hot reload
 ```
 
 You need Node 22.6+, a model server that speaks OpenAI-compatible chat completions with tool calling,
-and — only for the box confinement helper — Rust. Without Rust the app still builds and runs; it says
-so on its About screen and the box is a folder rather than a boundary.
+and, for the box helper, Rust. Without Rust the app still builds and runs, with bots' commands switched
+off; the About page says so.
 
 The phone build needs Android Studio for the SDK and its bundled JDK:
 
@@ -27,20 +27,15 @@ cd android && ./gradlew :app:installDebug
 | `npm run typecheck` | `tsc` across the app and the shared runtime. Must be clean. |
 | `npm test` | The pure pieces: the floor's patterns, the scheduler's arithmetic, the fence, the store's round trips. Node's own runner, no framework. |
 | `npm run verify` | The loop itself, driven end to end against a scripted model on loopback. This is the one that finds things. |
-| `cd android && ./gradlew :app:testDebugUnitTest` | The same properties again, on the JVM. |
+| `npm run lint` | ESLint. Must be clean. |
+| `npm run verify:browser` | The bots' real browser against pages built to be awkward. |
 | `npm run package` | Only when you shipped a change — otherwise `release/*.exe` silently lags the source. |
 
-CI runs the first four on every push: the desktop job on Windows, because the box helper, the
+CI runs all but the last on every push: the desktop job on Windows, because the box helper, the
 integrity labelling and half the policy floor are Windows-specific and a green Linux run would be
 checking a different program.
 
-## The two rules that are not style
-
-**One product, two platforms.** `host/` and `android/app/.../core/` are the same runtime written
-twice. A behaviour that holds on Windows and not on the phone is a bug in whichever half is wrong —
-add your change to both in the same pass, and add the same test to both suites. The exception is a
-difference the platform forced, and those go in [docs/ANDROID.md](docs/ANDROID.md) with the reason,
-not into the code as a silent divergence.
+## The rule that is not style
 
 **Say why, not what.** The diff already says what changed. A comment here earns its place by naming
 the decision and what it is protecting against — usually a failure that actually happened. Look at
@@ -62,7 +57,7 @@ docs/       reference teardowns, the Android notes, and a record of every pass o
 
 ## Adding a tool
 
-A tool is an entry in one of the area modules under `host/tools/` (put together as `TOOLS` in `host/tools.ts`) and its twin in `core/Tools.kt`. Three things are
+A tool is an entry in one of the area modules under `host/tools/` (put together as `TOOLS` in `host/tools.ts`). Three things are
 easy to get wrong:
 
 1. **The surface.** `tool.surface` is what sends it through the approval gate. A tool with no surface

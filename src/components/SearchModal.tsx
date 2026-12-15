@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { SearchIcon } from './Icons';
-import type { Agent, Routine } from '../../host/types';
+import { Dialog } from './ui';
+import type { Agent, Channel, Routine } from '../../host/types';
 
 interface Hit {
   conversationId: string;
@@ -47,10 +48,11 @@ export interface PaletteAction {
 
 interface SearchModalProps {
   agents: Agent[];
+  channels: Channel[];
   routines: Routine[];
   actions: PaletteAction[];
   onClose: () => void;
-  onOpen: (conversationId: string) => void;
+  onOpen: (conversationId: string, messageId?: string) => void;
 }
 
 const KIND_LABEL: Record<Exclude<Tab, 'all'>, string> = {
@@ -60,7 +62,7 @@ const KIND_LABEL: Record<Exclude<Tab, 'all'>, string> = {
   actions: 'Action',
 };
 
-export function SearchModal({ agents, routines, actions, onClose, onOpen }: SearchModalProps) {
+export function SearchModal({ agents, channels, routines, actions, onClose, onOpen }: SearchModalProps) {
   const [query, setQuery] = useState('');
   const [tab, setTab] = useState<Tab>('all');
   const [hits, setHits] = useState<Hit[]>([]);
@@ -78,7 +80,7 @@ export function SearchModal({ agents, routines, actions, onClose, onOpen }: Sear
       void window.halo.search(trimmed).then((rows) => {
         if (alive) setHits(rows);
       });
-    }, 120);
+    }, 180);
     return () => {
       alive = false;
       clearTimeout(timer);
@@ -98,6 +100,7 @@ export function SearchModal({ agents, routines, actions, onClose, onOpen }: Sear
         ...(a.title ? { detail: a.title } : {}),
         run: () => onOpen(a.id),
       }));
+    const rooms: Row[] = channels.filter((c) => matches(c.name)).map((c) => ({ key: `room-${c.id}`, kind: 'bots', name: c.name, meta: 'Channel', run: () => onOpen(c.id) }));
 
     const routineRows: Row[] = routines
       .filter((r) => matches(`${r.name} ${r.prompt}`))
@@ -129,12 +132,13 @@ export function SearchModal({ agents, routines, actions, onClose, onOpen }: Sear
       name: hit.name,
       detail: hit.text,
       meta: new Date(hit.createdAt).toLocaleString(),
-      run: () => onOpen(hit.conversationId),
+      // To the message itself, not to the end of the conversation it is somewhere in.
+      run: () => onOpen(hit.conversationId, hit.messageId),
     }));
 
-    const all = [...botsFirst(bots, actionRows, routineRows), ...messageRows];
+    const all = [...bots, ...rooms, ...routineRows, ...actionRows, ...messageRows];
     return tab === 'all' ? all : all.filter((row) => row.kind === tab);
-  }, [agents, routines, actions, hits, trimmed, tab, onOpen]);
+  }, [agents, channels, routines, actions, hits, trimmed, tab, onOpen]);
 
   // The selection is an index into a list that changes as you type; snap it back rather than leaving it
   // pointing past the end, where Enter would do nothing.
@@ -142,7 +146,6 @@ export function SearchModal({ agents, routines, actions, onClose, onOpen }: Sear
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         setSelected((i) => Math.min(i + 1, rows.length - 1));
@@ -157,8 +160,9 @@ export function SearchModal({ agents, routines, actions, onClose, onOpen }: Sear
         setTab(TABS[(at + (e.shiftKey ? TABS.length - 1 : 1)) % TABS.length]!.id);
       }
       if (e.key === 'Enter' && rows[selected]) {
-        rows[selected]!.run();
+        e.preventDefault();
         onClose();
+        rows[selected]!.run();
       }
     };
     window.addEventListener('keydown', onKey);
@@ -166,8 +170,8 @@ export function SearchModal({ agents, routines, actions, onClose, onOpen }: Sear
   }, [rows, selected, tab, onClose]);
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="palette" role="dialog" aria-label="Search">
+    <Dialog label="Search" className="palette" onClose={onClose}>
+      <>
         <div className="palette__input">
           <SearchIcon size={16} />
           <input
@@ -205,8 +209,8 @@ export function SearchModal({ agents, routines, actions, onClose, onOpen }: Sear
               data-selected={i === selected}
               onMouseEnter={() => setSelected(i)}
               onClick={() => {
-                row.run();
                 onClose();
+                row.run();
               }}
             >
               <span className="palette__row-top">
@@ -221,14 +225,9 @@ export function SearchModal({ agents, routines, actions, onClose, onOpen }: Sear
             </button>
           ))}
         </div>
-      </div>
-    </div>
+      </>
+    </Dialog>
   );
-}
-
-/** Places and commands before prose: with no query typed, a message hit is the least likely target. */
-function botsFirst(bots: Row[], actions: Row[], routines: Row[]): Row[] {
-  return [...bots, ...routines, ...actions];
 }
 
 function highlight(text: string, query: string) {

@@ -3,6 +3,10 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ToolSchema } from './provider.ts';
 import { log } from './log.ts';
+import { CLIENT_INFO, NeedsSignIn, RemoteMcp, type RemoteSpec } from './mcp-http.ts';
+import type { RemoteAuth } from './mcp-oauth.ts';
+import { pluginOnlyReads, type ToolHints } from './risk.ts';
+import { killTree } from './tools/core.ts';
 
 /** A value the user supplies when installing, either as an env var or as a command argument. */
 export interface McpField {
@@ -44,8 +48,12 @@ export interface McpServerSpec {
   featured?: boolean;
   /** npm page or vendor documentation, linked as "View Source". */
   source?: string;
-  /** Bridged over the network by mcp-remote rather than run locally. */
+  /** Hosted by somebody else rather than run here. */
   remote?: boolean;
+  /** A hosted server's address. With one, command and args are not used. */
+  url?: string;
+  /** Sent with every request to it. Sealed at rest. */
+  headers?: Record<string, string>;
 }
 
 /** Everything a spec needs before it can start. */
@@ -71,15 +79,19 @@ export function specArgs(spec: McpServerSpec): string[] {
 export interface McpServerStatus {
   id: string;
   name: string;
-  state: 'stopped' | 'starting' | 'ready' | 'error';
+  state: 'stopped' | 'starting' | 'ready' | 'error' | 'needs_sign_in';
   toolCount: number;
   error?: string;
+  /** It lives on somebody else's server, so it can be signed in to and out of. */
+  hosted?: boolean;
 }
 
 interface McpTool {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  /** The server's own hints about what the tool does. */
+  annotations?: ToolHints;
 }
 
 interface Pending {
@@ -87,7 +99,10 @@ interface Pending {
   reject: (error: Error) => void;
 }
 
-const START_TIMEOUT_MS = 30_000;
+/** The first start of a plugin downloads it. */
+const START_TIMEOUT_MS = 90_000;
+const CALL_TIMEOUT_MS = 120_000;
+const MAX_LINE = 32 * 1024 * 1024;
 
 /** One MCP server over stdio, speaking newline-delimited JSON-RPC 2.0. */
 class McpClient {
@@ -104,8 +119,15 @@ class McpClient {
     this.spec = spec;
   }
 
-  async start(): Promise<void> {
-    if (this.state === 'ready' || this.state === 'starting') return;
+  /** Starting, for whoever needs it meanwhile to wait on. */
+  private starting: Promise<void> | null = null;
+
+  start(): Promise<void> {
+    if (this.state === 'ready') return Promise.resolve();
+    return (this.starting ??= this.launch().finally(() => (this.starting = null)));
+  }
+
+  private async launch(): Promise<void> {
     this.state = 'starting';
     delete this.error;
     try {
@@ -137,42 +159,72 @@ class McpClient {
       // Servers chat on stderr; only remember it if we end up failing.
       this.error = String(chunk).slice(-400);
     });
+    const child = this.child;
+    // Stopped or replaced while it was still coming up: what happens to it says nothing about the plugin.
+    const current = () => this.child === child;
     this.child.on('exit', (code) => {
-      if (this.state !== 'error') this.fail(`server exited with code ${code}`);
+      // Stopped on purpose, or replaced by a newer process: not a failure of this one.
+      if (!current() || this.state === 'error') return;
+      // What it printed on the way out is the reason; the code alone never is.
+      this.fail(this.error ? `it exited with code ${code}: ${this.error.trim().split('\n').slice(-3).join(' ')}` : `it exited with code ${code}`);
     });
-    this.child.on('error', (err) => this.fail(String(err.message)));
+    this.child.stdin.on('error', () => {
+      /* the server went away between two writes; the exit handler says so */
+    });
+    this.child.on('error', (err) => {
+      if (current()) this.fail(String(err.message));
+    });
 
     try {
       await this.request('initialize', {
-        protocolVersion: '2024-11-05',
+        protocolVersion: '2025-06-18',
         capabilities: {},
-        clientInfo: { name: 'Halo Bot', version: '0.1.0' },
+        clientInfo: CLIENT_INFO,
       });
       this.notify('notifications/initialized', {});
-      const listed = (await this.request('tools/list', {})) as { tools?: McpTool[] };
-      this.tools = listed.tools ?? [];
-      this.state = 'ready';
+      this.tools = [];
+      let cursor: string | undefined;
+      // Paged, with an end: a server that never stops handing out cursors is not worth waiting for.
+      for (let page = 0; page < 20; page++) {
+        const listed = (await this.request('tools/list', cursor ? { cursor } : {})) as { tools?: McpTool[]; nextCursor?: string };
+        this.tools.push(...(listed.tools ?? []));
+        cursor = listed.nextCursor;
+        if (!cursor) break;
+      }
+      if (current()) this.state = 'ready';
     } catch (error) {
-      this.fail(String((error as Error).message ?? error));
+      if (current()) this.fail(String((error as Error).message ?? error));
     }
   }
 
   private fail(message: string) {
     this.state = 'error';
     this.error = message;
+    this.rejectAll(message);
+  }
+
+  stop() {
+    const child = this.child;
+    this.child = null;
+    this.state = 'stopped';
+    this.tools = [];
+    // Whoever is waiting for an answer hears now, not at the timeout; npx leaves its server running unless the tree goes.
+    this.rejectAll('the plugin was stopped');
+    if (child) killTree(child);
+  }
+
+  private rejectAll(message: string) {
     for (const [, pending] of this.pending) pending.reject(new Error(message));
     this.pending.clear();
   }
 
-  stop() {
-    this.child?.kill();
-    this.child = null;
-    this.state = 'stopped';
-    this.tools = [];
-  }
-
   private onData(chunk: string) {
     this.buffer += chunk;
+    if (this.buffer.length > MAX_LINE) {
+      this.buffer = '';
+      this.fail('it sent a message too large to read');
+      return;
+    }
     const lines = this.buffer.split('\n');
     this.buffer = lines.pop() ?? '';
     for (const line of lines) {
@@ -185,6 +237,14 @@ class McpClient {
         continue;
       }
       const id = message.id as number | undefined;
+      if (typeof message.method === 'string') {
+        // The server asking Halo something. Its ids are its own: matched against ours, a ping used to
+        // answer whichever of our calls happened to have the same number, with nothing.
+        if (id !== undefined) {
+          this.send({ jsonrpc: '2.0', id, ...(message.method === 'ping' ? { result: {} } : { error: { code: -32601, message: 'Halo does not offer this' } }) });
+        }
+        continue;
+      }
       if (id === undefined) continue;
       const pending = this.pending.get(id);
       if (!pending) continue;
@@ -202,56 +262,181 @@ class McpClient {
     this.send({ jsonrpc: '2.0', method, params });
   }
 
-  request(method: string, params: Record<string, unknown>, timeoutMs = START_TIMEOUT_MS): Promise<unknown> {
+  request(method: string, params: Record<string, unknown>, timeoutMs = START_TIMEOUT_MS, signal?: AbortSignal): Promise<unknown> {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      // The timer is cleared on the way out; otherwise every call holds the event loop open for its timeout.
-      const timer = setTimeout(() => {
-        if (this.pending.delete(id)) reject(new Error(`${method} timed out`));
-      }, timeoutMs);
+      const settle = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+      };
+      const giveUp = (why: string) => {
+        if (!this.pending.delete(id)) return;
+        settle();
+        this.notify('notifications/cancelled', { requestId: id, reason: why });
+        reject(new Error(`${method} ${why}`));
+      };
+      const onAbort = () => giveUp('was stopped');
+      const timer = setTimeout(() => giveUp('timed out'), timeoutMs);
       timer.unref?.();
       this.pending.set(id, {
         resolve: (value) => {
-          clearTimeout(timer);
+          settle();
           resolve(value);
         },
         reject: (error) => {
-          clearTimeout(timer);
+          settle();
           reject(error);
         },
       });
-      this.send({ jsonrpc: '2.0', id, method, params });
+      signal?.addEventListener('abort', onAbort, { once: true });
+      if (signal?.aborted) onAbort();
+      else this.send({ jsonrpc: '2.0', id, method, params });
     });
   }
 
-  async callTool(name: string, args: Record<string, unknown>): Promise<string> {
-    const result = (await this.request('tools/call', { name, arguments: args }, 120_000)) as {
-      content?: { type: string; text?: string }[];
-      isError?: boolean;
-    };
-    const text = (result.content ?? [])
-      .map((part) => (part.type === 'text' ? part.text ?? '' : `[${part.type}]`))
-      .join('\n')
-      .trim();
-    return text || '(no output)';
+  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<PluginOutput> {
+    return readToolResult(await this.request('tools/call', { name, arguments: args }, CALL_TIMEOUT_MS, signal));
   }
+}
+
+/** What a plugin's tool gave back. */
+export interface PluginOutput {
+  text: string;
+  isError: boolean;
+  images: { mimeType: string; data: string }[];
+}
+
+/** A tool result as text the model reads and pictures it can look at. */
+export function readToolResult(raw: unknown): PluginOutput {
+  const result = (raw ?? {}) as { content?: { type?: string; text?: string; data?: string; mimeType?: string; uri?: string; name?: string }[]; structuredContent?: unknown; isError?: boolean };
+  const images: PluginOutput['images'] = [];
+  const lines = (result.content ?? []).map((part) => {
+    if (part.type === 'text') return part.text ?? '';
+    if (part.type === 'image' && part.data) {
+      images.push({ mimeType: part.mimeType ?? 'image/png', data: part.data });
+      return '';
+    }
+    return `[${part.type ?? 'something'}${part.name || part.uri ? `: ${part.name ?? part.uri}` : ''}]`;
+  });
+  const text = lines.filter(Boolean).join('\n').trim();
+  const structured = !text && result.structuredContent !== undefined ? JSON.stringify(result.structuredContent) : '';
+  return { text: text || structured || (images.length ? 'It sent a picture.' : '(no output)'), isError: result.isError === true, images };
+}
+
+/** A hosted server, behind the same few calls as one that runs here. */
+class RemoteClient {
+  private remote: RemoteMcp;
+  private spec: RemoteSpec;
+  private auth: RemoteAuth | null;
+  private challenge: NeedsSignIn['challenge'] = {};
+  tools: McpTool[] = [];
+  state: McpServerStatus['state'] = 'stopped';
+  error?: string;
+
+  constructor(spec: RemoteSpec, auth: RemoteAuth | null) {
+    this.spec = spec;
+    this.auth = auth;
+    this.remote = new RemoteMcp(spec, auth);
+  }
+
+  private starting: Promise<void> | null = null;
+
+  start(): Promise<void> {
+    if (this.state === 'ready' || this.state === 'needs_sign_in') return Promise.resolve();
+    return (this.starting ??= this.open().finally(() => (this.starting = null)));
+  }
+
+  private opening = new AbortController();
+
+  private async open(): Promise<void> {
+    this.state = 'starting';
+    delete this.error;
+    const { signal } = (this.opening = new AbortController());
+    try {
+      await this.remote.connect(AbortSignal.any([signal, AbortSignal.timeout(START_TIMEOUT_MS)]));
+      // Paused while it was connecting: it stays paused.
+      if (signal.aborted) return void this.remote.close().catch(() => {});
+      this.tools = this.remote.tools;
+      this.state = 'ready';
+    } catch (error) {
+      if (!signal.aborted) this.failed(error);
+    }
+  }
+
+  private failed(error: unknown) {
+    if (error instanceof NeedsSignIn) {
+      this.challenge = error.challenge;
+      this.state = 'needs_sign_in';
+      this.error = 'it needs you to sign in';
+      return;
+    }
+    this.state = 'error';
+    this.error = String((error as Error).message ?? error);
+  }
+
+  /** Opens the service's own sign-in page in the user's browser and comes back with the tools. */
+  async signIn(): Promise<void> {
+    if (!this.auth) throw new Error('signing in is not available here');
+    await this.auth.signIn(this.spec, this.challenge);
+    this.state = 'stopped';
+    await this.start();
+  }
+
+  async signOut(): Promise<void> {
+    await this.auth?.signOut(this.spec);
+    this.stop();
+  }
+
+  stop() {
+    this.opening.abort();
+    this.state = 'stopped';
+    this.tools = [];
+    void this.remote.close().catch(() => {});
+  }
+
+  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<PluginOutput> {
+    try {
+      return await this.remote.call(name, args, signal);
+    } catch (error) {
+      if (!(error instanceof NeedsSignIn)) throw error;
+      this.failed(error);
+      return { text: 'The sign-in for this service has run out. Ask the user to sign in again under Plugins.', isError: true, images: [] };
+    }
+  }
+}
+
+/** Where a hosted plugin is and what to send along, also for one installed back when mcp-remote carried it. */
+export function remoteSpec(spec: McpServerSpec): RemoteSpec | undefined {
+  if (spec.url) {
+    // `Bearer ${TOKEN}`: the value itself is kept once, sealed, among the answers given at install.
+    const headers = Object.fromEntries(Object.entries(spec.headers ?? {}).map(([name, value]) => [name, value.replace(/\$\{(\w+)\}/g, (_, key: string) => spec.env?.[key] ?? '')]));
+    return { id: spec.id, url: spec.url, ...(spec.headers ? { headers } : {}) };
+  }
+  const at = spec.args.indexOf('mcp-remote');
+  const url = at < 0 ? undefined : spec.args[at + 1];
+  if (!url) return undefined;
+  const pairs = spec.args.flatMap((arg, i) => (spec.args[i - 1] === '--header' && arg.includes(':') ? [[arg.slice(0, arg.indexOf(':')), arg.slice(arg.indexOf(':') + 1).trim()]] : []));
+  return { id: spec.id, url, ...(pairs.length ? { headers: Object.fromEntries(pairs) as Record<string, string> } : {}) };
 }
 
 const TOOL_PREFIX = 'mcp__';
 
 /** Owns every installed plugin, starts them on demand and exposes their tools to the bots. */
 export class McpManager {
-  private clients = new Map<string, McpClient>();
+  private clients = new Map<string, McpClient | RemoteClient>();
   private getSpecs: () => McpServerSpec[];
+  private auth: RemoteAuth | null;
 
-  constructor(getSpecs: () => McpServerSpec[]) {
+  constructor(getSpecs: () => McpServerSpec[], auth: RemoteAuth | null = null) {
     this.getSpecs = getSpecs;
+    this.auth = auth;
   }
 
-  private client(spec: McpServerSpec): McpClient {
+  private client(spec: McpServerSpec): McpClient | RemoteClient {
     let client = this.clients.get(spec.id);
     if (!client) {
-      client = new McpClient(spec);
+      const hosted = remoteSpec(spec);
+      client = hosted ? new RemoteClient(hosted, this.auth) : new McpClient(spec);
       this.clients.set(spec.id, client);
     }
     return client;
@@ -277,6 +462,23 @@ export class McpManager {
     this.clients.delete(id);
   }
 
+  /** Signs in to a hosted plugin, in the user's browser. */
+  async signIn(id: string): Promise<void> {
+    const spec = this.getSpecs().find((s) => s.id === id);
+    const client = spec && this.client(spec);
+    if (!(client instanceof RemoteClient)) throw new Error('This plugin has no sign-in.');
+    await client.signIn();
+  }
+
+  async signOut(id: string): Promise<void> {
+    const client = this.clients.get(id);
+    if (client instanceof RemoteClient) return client.signOut();
+    // Paused, it has no client, and its tokens are in the vault all the same.
+    const spec = this.getSpecs().find((s) => s.id === id);
+    const remote = spec && remoteSpec(spec);
+    if (remote) await this.auth?.signOut(remote);
+  }
+
   stopAll() {
     for (const [, client] of this.clients) client.stop();
     this.clients.clear();
@@ -291,7 +493,8 @@ export class McpManager {
         state: spec.enabled === false ? 'stopped' : client?.state ?? 'stopped',
         toolCount: client?.tools.length ?? 0,
         // stderr chatter is only interesting when the server actually failed
-        ...(client?.state === 'error' && client.error ? { error: client.error } : {}),
+        ...((client?.state === 'error' || client?.state === 'needs_sign_in') && client.error ? { error: client.error } : {}),
+        ...(remoteSpec(spec) ? { hosted: true } : {}),
       };
     });
   }
@@ -316,6 +519,17 @@ export class McpManager {
 
   isPluginTool(name: string): boolean {
     return name.startsWith(TOOL_PREFIX);
+  }
+
+  /** The plugin and tool behind a namespaced name, and whether the call only looks something up. */
+  describe(name: string): { plugin: string; tool: string; readOnly: boolean } | undefined {
+    for (const spec of this.getSpecs()) {
+      const prefix = `${TOOL_PREFIX}${spec.id}__`.replace(/[^a-zA-Z0-9_]/g, '_');
+      if (!name.startsWith(prefix)) continue;
+      const tool = this.clients.get(spec.id)?.tools.find((t) => `${prefix}${t.name}`.replace(/[^a-zA-Z0-9_]/g, '_') === name);
+      if (tool) return { plugin: spec.name, tool: tool.name, readOnly: pluginOnlyReads(tool.name, tool.annotations) };
+    }
+    return undefined;
   }
 
   /**
@@ -399,18 +613,20 @@ export class McpManager {
     return this.statuses().find((s) => s.id === id);
   }
 
-  async call(name: string, args: Record<string, unknown>): Promise<string> {
+  async call(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<PluginOutput> {
+    const refuse = (text: string): PluginOutput => ({ text, isError: true, images: [] });
     for (const spec of this.getSpecs()) {
       const prefix = `${TOOL_PREFIX}${spec.id}__`.replace(/[^a-zA-Z0-9_]/g, '_');
       if (!name.startsWith(prefix)) continue;
+      if (spec.enabled === false) return refuse(`The user has paused the plugin ${spec.name}.`);
       const client = this.client(spec);
       if (client.state !== 'ready') await client.start();
-      if (client.state !== 'ready') return `Plugin ${spec.name} is not running: ${client.error ?? 'unknown error'}`;
+      if (client.state !== 'ready') return refuse(`Plugin ${spec.name} is not running: ${client.error ?? 'unknown error'}`);
       const toolName = client.tools.find((t) => `${prefix}${t.name}`.replace(/[^a-zA-Z0-9_]/g, '_') === name)?.name;
-      if (!toolName) return `Plugin ${spec.name} has no tool matching ${name}.`;
-      return client.callTool(toolName, args);
+      if (!toolName) return refuse(`Plugin ${spec.name} has no tool matching ${name}.`);
+      return client.callTool(toolName, args, signal);
     }
-    return `No plugin owns the tool ${name}.`;
+    return refuse(`No plugin owns the tool ${name}.`);
   }
 }
 

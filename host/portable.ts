@@ -1,3 +1,4 @@
+import { readTrigger } from './triggers.ts';
 import type { Agent, Routine, RoutineTrigger } from './types.ts';
 
 export interface PortableSkill {
@@ -60,18 +61,21 @@ export function parsePortableBot(raw: unknown): PortableBot | null {
   const skills = Array.isArray(value.skills)
     ? (value.skills as Record<string, unknown>[])
         .filter((skill) => typeof skill?.file === 'string' && typeof skill?.body === 'string')
+        // A recipe is a markdown file. Anything else in here is somebody trying to place a file.
+        .filter((skill) => /^[\p{L}\p{N} _-]+\.md$/u.test(String(skill.file)))
         .map((skill) => ({ file: String(skill.file), body: String(skill.body) }))
     : [];
 
   const routines = Array.isArray(value.routines)
     ? (value.routines as Record<string, unknown>[])
-        .filter((routine) => typeof routine?.name === 'string' && Array.isArray(routine.triggers) && routine.triggers.length > 0)
+        .filter((routine) => typeof routine?.name === 'string' && Array.isArray(routine.triggers))
         .map((routine) => ({
           name: String(routine.name),
           prompt: String(routine.prompt ?? ''),
-          triggers: routine.triggers as RoutineTrigger[],
+          triggers: (routine.triggers as unknown[]).map(readTrigger).filter((t): t is RoutineTrigger => t !== undefined),
           enabled: routine.enabled !== false,
         }))
+        .filter((routine) => routine.triggers.length > 0)
     : [];
 
   return {

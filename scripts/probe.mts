@@ -9,12 +9,15 @@ import type { HaloEvent } from '../host/types.ts';
 const stubComputer: ComputerPort = {
   async ensure() {},
   async handOver() {},
+  address: () => '',
   async navigate() { return { url: 'about:blank', title: 'stub' }; },
   async act() { return 'stub'; },
   async readPage() { return 'stub page'; },
   async screenshot() { return 'stub.png'; },
   async snapshot() { return 'stub snapshot'; },
-  describeRef() { return undefined; },
+  async describeTarget() { return undefined; },
+  async search() { return []; },
+  async look() { return { text: '', path: '' }; },
 };
 
 const root = mkdtempSync(join(tmpdir(), 'halo-e2e-'));

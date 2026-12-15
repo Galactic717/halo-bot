@@ -1,22 +1,25 @@
 import { useState } from 'react';
-import type { Agent, ApprovalRequest, Channel, Message, Settings } from '../../host/types';
+import type { Agent, ApprovalRequest, Channel, Settings } from '../../host/types';
+import { usePreview } from '../conversations';
 import { Avatar } from './Avatar';
-import { PlusIcon, SearchIcon, GearIcon, PlugIcon, FolderIcon, InfoIcon, PowerIcon } from './Icons';
+import { FolderIcon, GearIcon, InfoIcon, PlugIcon, PlusIcon, PowerIcon, SearchIcon, WorkIcon } from './Icons';
+import { plain } from './Markdown';
+import { clock, Dialog } from './ui';
 
 interface SidebarProps {
   agents: Agent[];
   channels: Channel[];
   activeId: string | null;
-  transcripts: Record<string, Message[]>;
-  previews: Record<string, { text: string; at: number; fromAgentId?: string }>;
+  workOpen: boolean;
   approvals: ApprovalRequest[];
   unread: Record<string, number>;
   sections: Settings['sections'];
-  accountName: string;
   onSelect: (id: string) => void;
+  onWork: () => void;
   onNew: () => void;
   onNewChannel: (name: string, memberIds: string[]) => Promise<void>;
   onEditProfile: (agentId: string) => void;
+  onSearch: () => void;
   onOpenPlugins: () => void;
   onOpenSettings: () => void;
   onAbout: () => void;
@@ -24,27 +27,95 @@ interface SidebarProps {
   onMarkUnread: (agentId: string) => void;
 }
 
-function timeLabel(ts: number): string {
-  const d = new Date(ts);
-  const today = new Date();
-  if (d.toDateString() === today.toDateString()) return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  return d.toLocaleDateString([], { day: '2-digit', month: '2-digit' });
+function timeLabel(at: number): string {
+  return new Date(at).toDateString() === new Date().toDateString() ? clock(at) : new Date(at).toLocaleDateString([], { day: '2-digit', month: '2-digit' });
+}
+
+/** One conversation in the list. It watches its own last line, so a busy bot redraws its row and no other. */
+function Row({
+  conversation,
+  selected,
+  unread,
+  approval,
+  faces,
+  senders,
+  onSelect,
+  onMenu,
+}: {
+  conversation: Agent | Channel;
+  selected: boolean;
+  unread: boolean;
+  approval?: ApprovalRequest;
+  faces: Agent[];
+  /** Who can have spoken last, in a channel. */
+  senders?: Agent[];
+  onSelect: () => void;
+  onMenu?: (x: number, y: number) => void;
+}) {
+  const last = usePreview(conversation.id);
+  const agent = 'status' in conversation ? conversation : undefined;
+  const sender = senders?.find((a) => a.id === last?.fromAgentId)?.name;
+  const text = last ? plain(last.text).slice(0, 90) : '';
+  return (
+    <button
+      className="agent-row"
+      data-selected={selected}
+      aria-current={selected ? 'true' : undefined}
+      onClick={onSelect}
+      {...(onMenu
+        ? {
+            onContextMenu: (e: React.MouseEvent) => {
+              e.preventDefault();
+              onMenu(e.clientX, e.clientY);
+            },
+          }
+        : {})}
+    >
+      {agent ? (
+        <Avatar agent={agent} size={32} showStatus />
+      ) : (
+        <span className="avatar-stack">
+          {faces.slice(0, 3).map((face) => (
+            <Avatar key={face.id} agent={face} size={22} />
+          ))}
+        </span>
+      )}
+      <span className="agent-row__body">
+        <span className="agent-row__title">
+          <span className="agent-row__name">{conversation.name}</span>
+          <span className="agent-row__time">
+            {unread && !selected && <span className="unread-dot" role="img" aria-label="Unread" />}
+            {timeLabel(last?.at ?? conversation.lastActivityAt)}
+          </span>
+        </span>
+        <span className="agent-row__preview">
+          {approval ? (
+            <span className="agent-row__pending">Needs your permission: {approval.summary}</span>
+          ) : agent?.status === 'working' ? (
+            <span className="shimmer">Working…</span>
+          ) : (
+            (sender ? `${sender}: ` : '') + text || agent?.title || 'No messages yet'
+          )}
+        </span>
+      </span>
+    </button>
+  );
 }
 
 export function Sidebar({
   agents,
   channels,
   activeId,
-  transcripts,
-  previews,
+  workOpen,
   approvals,
   unread,
   sections,
-  accountName,
   onSelect,
+  onWork,
   onNew,
   onNewChannel,
   onEditProfile,
+  onSearch,
   onOpenPlugins,
   onOpenSettings,
   onAbout,
@@ -54,18 +125,10 @@ export function Sidebar({
   const [query, setQuery] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
   const [channelDraft, setChannelDraft] = useState<{ name: string; members: string[] } | null>(null);
+  const [sectionDraft, setSectionDraft] = useState<{ agentId: string; name: string } | null>(null);
   const [rowMenu, setRowMenu] = useState<{ agent: Agent; x: number; y: number } | null>(null);
   const [moveOpen, setMoveOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
-
-  const initials =
-    accountName
-      .split(/\s+/)
-      .map((part) => part[0])
-      .filter(Boolean)
-      .slice(0, 2)
-      .join('')
-      .toUpperCase() || 'H';
 
   const searching = query.trim().length > 0;
   const matches = (name: string) => name.toLowerCase().includes(query.trim().toLowerCase());
@@ -76,111 +139,35 @@ export function Sidebar({
   const unpinned = visibleAgents.filter((a) => !a.pinned);
   const sectioned = new Set(sections.flatMap((s) => s.agentIds));
   const loose = unpinned.filter((a) => !sectioned.has(a.id));
+  const working = agents.filter((a) => a.status === 'working').length;
 
-  const moveToSection = (agentId: string, sectionId: string | null) => {
-    const cleaned = sections.map((section) => ({ ...section, agentIds: section.agentIds.filter((id) => id !== agentId) }));
-    if (sectionId === null) {
-      onSaveSections(cleaned.filter((section) => section.agentIds.length > 0));
-      return;
-    }
-    if (sectionId === '__new__') {
-      const name = window.prompt('Name the new section');
-      if (!name?.trim()) return;
-      onSaveSections([...cleaned, { id: crypto.randomUUID(), name: name.trim(), agentIds: [agentId] }]);
-      return;
-    }
+  const without = (agentId: string) => sections.map((section) => ({ ...section, agentIds: section.agentIds.filter((id) => id !== agentId) }));
+  const moveToSection = (agentId: string, sectionId: string | null) =>
     onSaveSections(
-      cleaned.map((section) => (section.id === sectionId ? { ...section, agentIds: [...section.agentIds, agentId] } : section)),
+      without(agentId)
+        .map((section) => (section.id === sectionId ? { ...section, agentIds: [...section.agentIds, agentId] } : section))
+        .filter((section) => section.agentIds.length > 0),
     );
+
+  const openMenu = (agent: Agent) => (x: number, y: number) => {
+    setMoveOpen(false);
+    setRowMenu({ agent, x, y });
   };
-
-  const lastOf = (id: string): { text: string; createdAt: number; fromAgentId?: string } | undefined => {
-    const loaded = [...(transcripts[id] ?? [])].reverse().find((m) => m.text.trim().length > 0);
-    if (loaded) return { text: loaded.text, createdAt: loaded.createdAt, ...(loaded.fromAgentId ? { fromAgentId: loaded.fromAgentId } : {}) };
-    const preview = previews[id];
-    return preview ? { text: preview.text, createdAt: preview.at, ...(preview.fromAgentId ? { fromAgentId: preview.fromAgentId } : {}) } : undefined;
-  };
-
-  const renderAgent = (agent: Agent) => {
-    const last = lastOf(agent.id);
-    const pending = approvals.find((a) => a.agentId === agent.id);
-    const unreadCount = unread[agent.id] ?? 0;
-
-    return (
-      <button
-        key={agent.id}
-        className="agent-row"
-        data-selected={agent.id === activeId}
-        onClick={() => onSelect(agent.id)}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          setMoveOpen(false);
-          setRowMenu({ agent, x: e.clientX, y: e.clientY });
-        }}
-        aria-label={agent.name}
-      >
-        <Avatar agent={agent} size={32} showStatus />
-        <span className="agent-row__body">
-          <span className="agent-row__title">
-            <span className="agent-row__name">
-              {agent.pinned && <span className="pin-dot" aria-label="Pinned" />}
-              {agent.name}
-            </span>
-            <span className="agent-row__time">
-              {unreadCount > 0 && agent.id !== activeId ? <span className="unread-dot" aria-label="Unread activity" /> : null}
-              {timeLabel(last?.createdAt ?? agent.lastActivityAt)}
-            </span>
-          </span>
-          <span className="agent-row__preview">
-            {pending ? (
-              <span className="agent-row__pending">Permission required: {pending.summary}</span>
-            ) : agent.status === 'working' ? (
-              <span className="shimmer">Working…</span>
-            ) : (
-              last?.text.replace(/\s+/g, ' ').slice(0, 80) || agent.title || 'No messages yet'
-            )}
-          </span>
-        </span>
-      </button>
-    );
-  };
-
-  const renderChannel = (channel: Channel) => {
-    const last = lastOf(channel.id);
-    const members = channel.memberIds.map((id) => agents.find((a) => a.id === id)).filter((a): a is Agent => Boolean(a));
-    const sender = last?.fromAgentId ? agents.find((a) => a.id === last.fromAgentId)?.name : undefined;
-
-    return (
-      <button
-        key={channel.id}
-        className="agent-row"
-        data-selected={channel.id === activeId}
-        onClick={() => onSelect(channel.id)}
-        aria-label={channel.name}
-      >
-        <span className="avatar-stack">
-          {members.slice(0, 3).map((member) => (
-            <Avatar key={member.id} agent={member} size={22} />
-          ))}
-        </span>
-        <span className="agent-row__body">
-          <span className="agent-row__title">
-            <span className="agent-row__name">{channel.name}</span>
-            <span className="agent-row__time">
-              {(unread[channel.id] ?? 0) > 0 && channel.id !== activeId ? <span className="unread-dot" /> : null}
-              {timeLabel(last?.createdAt ?? channel.lastActivityAt)}
-            </span>
-          </span>
-          <span className="agent-row__preview">
-            {last ? `${sender ? `${sender}: ` : ''}${last.text.replace(/\s+/g, ' ').slice(0, 70)}` : 'No messages yet'}
-          </span>
-        </span>
-      </button>
-    );
-  };
+  const renderAgent = (agent: Agent) => (
+    <Row
+      key={agent.id}
+      conversation={agent}
+      selected={agent.id === activeId}
+      unread={(unread[agent.id] ?? 0) > 0}
+      approval={approvals.find((a) => a.agentId === agent.id && !a.channelId)}
+      faces={[agent]}
+      onSelect={() => onSelect(agent.id)}
+      onMenu={openMenu(agent)}
+    />
+  );
 
   return (
-    <aside className="sidebar" aria-label="Halo Bot agents">
+    <aside className="sidebar" aria-label="Bots and channels">
       <div className="sidebar__top">
         <div className="menu-anchor">
           <button
@@ -230,7 +217,33 @@ export function Sidebar({
 
       <div className="sidebar__search">
         <SearchIcon />
-        <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search" aria-label="Search" />
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setQuery('');
+            if (e.key === 'Enter' && visibleAgents[0]) onSelect(visibleAgents[0].id);
+          }}
+          placeholder="Find a bot"
+          aria-label="Find a bot"
+        />
+        <button className="sidebar__everywhere" onClick={onSearch} title="Search everything (Ctrl+K)">
+          Ctrl K
+        </button>
+      </div>
+
+      <div className="sidebar__work">
+        <button className="footer-row" data-selected={workOpen} aria-current={workOpen ? 'page' : undefined} onClick={onWork}>
+          <WorkIcon />
+          <span>Work</span>
+          {approvals.length > 0 ? (
+            <span className="count" data-tone="warn">
+              {approvals.length} waiting
+            </span>
+          ) : (
+            working > 0 && <span className="count">{working} running</span>
+          )}
+        </button>
       </div>
 
       {pinnedAgents.length > 0 && (
@@ -243,8 +256,7 @@ export function Sidebar({
               onClick={() => onSelect(agent.id)}
               onContextMenu={(e) => {
                 e.preventDefault();
-                setMoveOpen(false);
-                setRowMenu({ agent, x: e.clientX, y: e.clientY });
+                openMenu(agent)(e.clientX, e.clientY);
               }}
               aria-label={agent.name}
             >
@@ -259,9 +271,23 @@ export function Sidebar({
       )}
 
       <div className="sidebar__list" aria-label="Agent list">
-        {visibleAgents.length === 0 && visibleChannels.length === 0 && <p className="sidebar__empty">No chats yet</p>}
+        {visibleAgents.length === 0 && visibleChannels.length === 0 && <p className="sidebar__empty">{searching ? 'No bot with that name' : 'No bots yet'}</p>}
 
-        {visibleChannels.map(renderChannel)}
+        {visibleChannels.map((channel) => {
+          const faces = channel.memberIds.flatMap((id) => agents.find((a) => a.id === id) ?? []);
+          return (
+            <Row
+              key={channel.id}
+              conversation={channel}
+              selected={channel.id === activeId}
+              unread={(unread[channel.id] ?? 0) > 0}
+              approval={approvals.find((a) => a.channelId === channel.id)}
+              faces={faces}
+              senders={faces}
+              onSelect={() => onSelect(channel.id)}
+            />
+          );
+        })}
 
         {sections.map((section) => {
           const members = section.agentIds
@@ -302,7 +328,8 @@ export function Sidebar({
           <div
             className="menu"
             role="menu"
-            style={{ position: 'fixed', top: rowMenu.y, left: Math.min(rowMenu.x, 200), right: 'auto' }}
+            // Kept inside the window: opened near the bottom, its last items used to be below the edge.
+            style={{ position: 'fixed', top: Math.max(8, Math.min(rowMenu.y, window.innerHeight - 330)), left: Math.min(rowMenu.x, 200), right: 'auto' }}
           >
             <button
               role="menuitem"
@@ -335,7 +362,7 @@ export function Sidebar({
                   <button
                     role="menuitem"
                     onClick={() => {
-                      moveToSection(rowMenu.agent.id, '__new__');
+                      setSectionDraft({ agentId: rowMenu.agent.id, name: '' });
                       setRowMenu(null);
                       setMoveOpen(false);
                     }}
@@ -358,7 +385,6 @@ export function Sidebar({
             <button
               role="menuitem"
               onClick={() => {
-                onSelect(rowMenu.agent.id);
                 onEditProfile(rowMenu.agent.id);
                 setRowMenu(null);
               }}
@@ -426,63 +452,79 @@ export function Sidebar({
         </>
       )}
 
+      {sectionDraft && (
+        <Dialog label="New section" className="modal--small" onClose={() => setSectionDraft(null)}>
+          <form
+            className="modal__body"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const name = sectionDraft.name.trim();
+              if (!name) return;
+              onSaveSections([...without(sectionDraft.agentId).filter((s) => s.agentIds.length > 0), { id: crypto.randomUUID(), name, agentIds: [sectionDraft.agentId] }]);
+              setSectionDraft(null);
+            }}
+          >
+            <h2>New section</h2>
+            <div className="field">
+              <label htmlFor="section-name">Name</label>
+              <input id="section-name" className="input" autoFocus value={sectionDraft.name} placeholder="Work" onChange={(e) => setSectionDraft({ ...sectionDraft, name: e.target.value })} />
+            </div>
+            <div className="approval__actions">
+              <button className="btn" data-variant="primary" disabled={!sectionDraft.name.trim()}>
+                Create
+              </button>
+              <button type="button" className="btn" onClick={() => setSectionDraft(null)}>
+                Cancel
+              </button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+
       {channelDraft && (
-        <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && setChannelDraft(null)}>
-          <div className="modal modal--small" role="dialog" aria-label="New channel">
-            <div className="modal__body">
-              <h2>New channel</h2>
-              <div className="field">
-                <label>Name</label>
-                <input
-                  className="input"
-                  autoFocus
-                  value={channelDraft.name}
-                  placeholder="Ops Room"
-                  onChange={(e) => setChannelDraft({ ...channelDraft, name: e.target.value })}
-                />
-              </div>
-              <div className="field">
-                <label>Bots</label>
-                <div className="card">
-                  {agents.map((agent) => (
-                    <label className="member-row" key={agent.id}>
-                      <input
-                        type="checkbox"
-                        checked={channelDraft.members.includes(agent.id)}
-                        onChange={(e) =>
-                          setChannelDraft({
-                            ...channelDraft,
-                            members: e.target.checked
-                              ? [...channelDraft.members, agent.id]
-                              : channelDraft.members.filter((id) => id !== agent.id),
-                          })
-                        }
-                      />
-                      <Avatar agent={agent} size={22} />
-                      <span>{agent.name}</span>
-                    </label>
-                  ))}
-                </div>
-              </div>
-              <div className="approval__actions">
-                <button
-                  className="btn"
-                  data-variant="primary"
-                  disabled={!channelDraft.name.trim() || channelDraft.members.length === 0}
-                  onClick={() => {
-                    void onNewChannel(channelDraft.name.trim(), channelDraft.members);
-                    setChannelDraft(null);
-                  }}
-                >
-                  Create
-                </button>
-                <button className="btn" onClick={() => setChannelDraft(null)}>
-                  Cancel
-                </button>
+        <Dialog label="New channel" className="modal--small" onClose={() => setChannelDraft(null)}>
+          <form
+            className="modal__body"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!channelDraft.name.trim() || channelDraft.members.length === 0) return;
+              void onNewChannel(channelDraft.name.trim(), channelDraft.members);
+              setChannelDraft(null);
+            }}
+          >
+            <h2>New channel</h2>
+            <div className="field">
+              <label htmlFor="channel-name">Name</label>
+              <input id="channel-name" className="input" autoFocus value={channelDraft.name} placeholder="Ops Room" onChange={(e) => setChannelDraft({ ...channelDraft, name: e.target.value })} />
+            </div>
+            <div className="field">
+              <label>Bots</label>
+              <div className="card">
+                {agents.map((agent) => (
+                  <label className="member-row" key={agent.id}>
+                    <input
+                      type="checkbox"
+                      checked={channelDraft.members.includes(agent.id)}
+                      onChange={(e) =>
+                        setChannelDraft({ ...channelDraft, members: e.target.checked ? [...channelDraft.members, agent.id] : channelDraft.members.filter((id) => id !== agent.id) })
+                      }
+                    />
+                    <Avatar agent={agent} size={22} />
+                    <span>{agent.name}</span>
+                  </label>
+                ))}
               </div>
             </div>
-          </div>
-        </div>
+            <div className="approval__actions">
+              <button className="btn" data-variant="primary" disabled={!channelDraft.name.trim() || channelDraft.members.length === 0}>
+                Create
+              </button>
+              <button type="button" className="btn" onClick={() => setChannelDraft(null)}>
+                Cancel
+              </button>
+            </div>
+          </form>
+        </Dialog>
       )}
 
       <div className="sidebar__footer">
@@ -492,9 +534,9 @@ export function Sidebar({
         </button>
 
         <div className="menu-anchor">
-          <button className="footer-row" onClick={() => setAccountOpen((v) => !v)} aria-label="Open account menu">
-            <span className="account-badge">{initials}</span>
-            <span>{accountName}</span>
+          <button className="footer-row" aria-expanded={accountOpen} onClick={() => setAccountOpen((v) => !v)}>
+            <GearIcon />
+            <span>Settings and more</span>
           </button>
           {accountOpen && (
             <>
@@ -508,15 +550,6 @@ export function Sidebar({
                   }}
                 >
                   <GearIcon size={14} /> Settings
-                </button>
-                <button
-                  role="menuitem"
-                  onClick={() => {
-                    setAccountOpen(false);
-                    onOpenPlugins();
-                  }}
-                >
-                  <PlugIcon size={14} /> Plugins
                 </button>
                 <button
                   role="menuitem"

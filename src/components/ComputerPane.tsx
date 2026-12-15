@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ComputerState } from '../App';
+import type { ComputerState, ControlView } from '../App';
 import { CloseIcon, RefreshIcon, RecordIcon } from './Icons';
 
 interface Teaching {
@@ -10,27 +10,28 @@ interface Teaching {
 
 interface ComputerPaneProps {
   agentId: string;
+  name: string;
   state: ComputerState;
   /** Owned by the app, not by this pane: a recording outlives the pane being closed and reopened. */
   teaching: Teaching | null;
   onTeaching: (teaching: Teaching | null) => void;
   /** Who is driving. While a person holds the wheel every bot action on this browser is refused. */
-  control: { holder: 'bot' | 'human'; requested: boolean; instruction?: string };
-  onControl: (next: { holder?: 'bot' | 'human'; requested?: boolean }) => void;
+  control: ControlView;
+  onControl: (next: Partial<ControlView>) => void;
   onClose: () => void;
 }
 
-/**
- * The bot's screen. The actual page is an Electron WebContentsView owned by the main
- * process; this component only reserves the rectangle and tells main where it is.
- */
 function formatSeconds(total: number): string {
   const m = Math.floor(total / 60);
   const s = total % 60;
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-export function ComputerPane({ agentId, state, teaching, onTeaching, control, onControl, onClose }: ComputerPaneProps) {
+/**
+ * The bot's screen. The actual page is an Electron WebContentsView owned by the main
+ * process; this component only reserves the rectangle and tells main where it is.
+ */
+export function ComputerPane({ agentId, name, state, teaching, onTeaching, control, onControl, onClose }: ComputerPaneProps) {
   const host = useRef<HTMLDivElement>(null);
   const [url, setUrl] = useState(state.url);
 
@@ -81,38 +82,26 @@ export function ComputerPane({ agentId, state, teaching, onTeaching, control, on
         it, every action the bot tries is refused rather than queued, because two drivers on one page
         is how a bot presses Confirm on a form somebody was still filling in.
       */}
-      {(control.holder === 'human' || control.requested) && (
-        <div className="control-bar" data-holder={control.holder}>
-          <span className="control-bar__text">
-            {control.holder === 'human'
-              ? 'You have the wheel. The bot is waiting and cannot touch this page.'
-              : control.instruction || 'The bot needs you to do something here.'}
-          </span>
-          {control.holder === 'human' ? (
-            <button
-              className="btn"
-              data-variant="primary"
-              onClick={async () => {
-                await window.halo.releaseControl(agentId);
-                onControl({ holder: 'bot', requested: false });
-              }}
-            >
-              Give it back
-            </button>
-          ) : (
-            <button
-              className="btn"
-              data-variant="primary"
-              onClick={async () => {
-                await window.halo.takeControl(agentId);
-                onControl({ holder: 'human', requested: false });
-              }}
-            >
-              Take control
-            </button>
-          )}
-        </div>
-      )}
+      <div className="control-bar" data-holder={control.holder} data-requested={control.requested}>
+        <span className="control-bar__text">
+          {control.holder === 'human'
+            ? `You are driving. ${name} cannot touch this page until you give it back.`
+            : control.requested
+              ? control.instruction || `${name} needs you to do something here.`
+              : `${name} is driving. Take over to sign in, or to do a step yourself.`}
+        </span>
+        <button
+          className="btn"
+          data-variant={control.holder === 'human' || control.requested ? 'primary' : undefined}
+          onClick={async () => {
+            const taking = control.holder === 'bot';
+            await (taking ? window.halo.takeControl(agentId) : window.halo.releaseControl(agentId));
+            onControl({ holder: taking ? 'human' : 'bot', requested: false });
+          }}
+        >
+          {control.holder === 'human' ? 'Give it back' : 'Take over'}
+        </button>
+      </div>
       <div className="computer-bar">
         <input
           className="computer-url"
@@ -123,7 +112,7 @@ export function ComputerPane({ agentId, state, teaching, onTeaching, control, on
           }}
           aria-label="Address"
         />
-        <button className="icon-button" onClick={() => void window.halo.computerNavigate(agentId, url)} aria-label="Reload">
+        <button className="icon-button" onClick={() => void window.halo.computerNavigate(agentId, url)} aria-label="Go to this address" title="Go">
           <RefreshIcon />
         </button>
         {teaching ? (

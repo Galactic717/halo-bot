@@ -1,12 +1,49 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import type { Agent, ApprovalDecision, AuditRow, AuditVerdict, Channel, ControlState, HaloEvent, Message, Routine, Settings, Snapshot } from '../host/types';
+import type {
+  Agent,
+  ApprovalDecision,
+  AuditRow,
+  AuditVerdict,
+  BoxFile,
+  BoxFileBody,
+  Channel,
+  ControlState,
+  HaloEvent,
+  LocalModels,
+  Message,
+  PhoneStatus,
+  Routine,
+  Settings,
+  Snapshot,
+  Todo,
+  WorkView,
+} from '../host/types';
 import type { McpServerSpec, McpServerStatus } from '../host/mcp';
 
 type Rect = { x: number; y: number; width: number; height: number };
 
 const api = {
   snapshot: (): Promise<Snapshot> => ipcRenderer.invoke('halo:snapshot'),
-  transcript: (agentId: string): Promise<Message[]> => ipcRenderer.invoke('halo:transcript', agentId),
+  /** The latest messages of a conversation, or the ones before one already shown. */
+  transcript: (id: string, before?: string): Promise<{ messages: Message[]; more: boolean }> => ipcRenderer.invoke('halo:transcript', id, before),
+  resume: (conversationId: string): Promise<void> => ipcRenderer.invoke('halo:resume', conversationId),
+  todos: (agentId: string): Promise<Todo[]> => ipcRenderer.invoke('halo:todos', agentId),
+  work: (): Promise<WorkView> => ipcRenderer.invoke('halo:work'),
+
+  files: (agentId: string): Promise<BoxFile[]> => ipcRenderer.invoke('halo:files', agentId),
+  readFile: (agentId: string, path: string): Promise<BoxFileBody> => ipcRenderer.invoke('halo:file.read', agentId, path),
+  openFile: (agentId: string, path: string): Promise<string> => ipcRenderer.invoke('halo:file.open', agentId, path),
+  revealFile: (agentId: string, path: string): Promise<void> => ipcRenderer.invoke('halo:file.reveal', agentId, path),
+  saveFileAs: (agentId: string, path: string): Promise<string | null> => ipcRenderer.invoke('halo:file.saveAs', agentId, path),
+
+  localModels: (): Promise<LocalModels> => ipcRenderer.invoke('halo:local'),
+  startLocalModel: (path: string): Promise<void> => ipcRenderer.invoke('halo:local.start', path),
+  stopLocalModel: (): Promise<void> => ipcRenderer.invoke('halo:local.stop'),
+  pickLocalFolder: (): Promise<LocalModels> => ipcRenderer.invoke('halo:local.folder'),
+
+  phone: (): Promise<PhoneStatus> => ipcRenderer.invoke('halo:phone'),
+  unpairPhone: (): Promise<void> => ipcRenderer.invoke('halo:phone.unpair'),
+
   busy: (agentId: string): Promise<boolean> => ipcRenderer.invoke('halo:busy', agentId),
   previews: (): Promise<Record<string, { text: string; at: number; fromAgentId?: string }>> => ipcRenderer.invoke('halo:previews'),
 
@@ -79,6 +116,8 @@ const api = {
   ): Promise<{ conversationId: string; name: string; messageId: string; text: string; role: string; createdAt: number }[]> =>
     ipcRenderer.invoke('halo:search', query),
 
+  /** Gives a pasted picture a file and returns its path. */
+  pasteFile: async (file: File): Promise<string> => ipcRenderer.invoke('halo:attach.paste', file.name, await file.arrayBuffer()),
   pickFiles: (): Promise<string[]> => ipcRenderer.invoke('halo:attach'),
   pickFolder: (): Promise<string | null> => ipcRenderer.invoke('halo:pickFolder'),
   pickAvatar: (agentId: string): Promise<Agent | null> => ipcRenderer.invoke('halo:agent.avatar', agentId),
@@ -108,6 +147,8 @@ const api = {
   installPlugin: (spec: McpServerSpec): Promise<McpServerStatus[]> => ipcRenderer.invoke('halo:plugins.install', spec),
   removePlugin: (id: string): Promise<McpServerStatus[]> => ipcRenderer.invoke('halo:plugins.remove', id),
   togglePlugin: (id: string, enabled: boolean): Promise<McpServerStatus[]> => ipcRenderer.invoke('halo:plugins.toggle', id, enabled),
+  signInPlugin: (id: string): Promise<{ statuses: McpServerStatus[]; error: string }> => ipcRenderer.invoke('halo:plugins.signIn', id),
+  signOutPlugin: (id: string): Promise<McpServerStatus[]> => ipcRenderer.invoke('halo:plugins.signOut', id),
   audit: (options: { limit?: number; agentId?: string; outcome?: 'allowed' | 'refused' | 'failed'; query?: string } = {}): Promise<AuditRow[]> =>
     ipcRenderer.invoke('halo:audit', options),
   auditSummary: (days: number): Promise<{ allowed: number; refused: number; failed: number }> =>

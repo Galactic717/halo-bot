@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AuditRow, AuditVerdict } from './types.ts';
+import { writeFileSafe } from './files.ts';
 import { omit } from './omit.ts';
 
 /**
@@ -21,6 +22,9 @@ import { omit } from './omit.ts';
  * tamper-proof: a process with the user's rights can rewrite the whole file and recompute every
  * hash. A bot's own shell cannot — its AppContainer has no access to Halo's data directory — which
  * is the case the trail exists for.
+ *
+ * A chain holds just as well with its last links cut off, so the newest hash is also kept in a file of
+ * its own, and `verify()` looks for it.
  *
  * ponytail: append-only JSONL with a size roll. One machine, one person. If this ever needs
  * filtering by more than the loaded window, it wants SQLite, not a bigger read.
@@ -73,11 +77,13 @@ export function scrub(text: string): string {
 
 export class AuditLog {
   private path: string;
+  private headPath: string;
   /** The last row's hash; read from disk once, so a restart continues the chain rather than forking it. */
   private last: string | null = null;
 
   constructor(root: string) {
     this.path = join(root, 'audit.jsonl');
+    this.headPath = join(root, 'audit.head');
   }
 
   private lastHash(): string {
@@ -111,6 +117,7 @@ export class AuditLog {
       this.roll();
       appendFileSync(this.path, `${JSON.stringify(clean)}\n`, 'utf8');
       this.last = clean.hash;
+      writeFileSafe(this.headPath, clean.hash);
     } catch {
       /* a full or locked disk is not a reason to stop deciding */
     }
@@ -125,6 +132,8 @@ export class AuditLog {
    * are skipped until the first one that does.
    */
   verify(): AuditVerdict {
+    const head = existsSync(this.headPath) ? readFileSync(this.headPath, 'utf8').trim() : '';
+    let headSeen = false;
     let prev: string | null = null;
     let rows = 0;
     for (const path of [`${this.path}.1`, this.path]) {
@@ -149,8 +158,11 @@ export class AuditLog {
           return { intact: false, rows, brokenAt: rows, reason: 'a row was changed after it was written' };
         }
         prev = row.hash;
+        headSeen ||= prev === head;
       }
     }
+    // Seen anywhere, not only last: a crash between the row and the note of it is not somebody's doing.
+    if (head && !headSeen) return { intact: false, rows, brokenAt: rows, reason: 'the newest rows are missing' };
     return { intact: true, rows };
   }
 

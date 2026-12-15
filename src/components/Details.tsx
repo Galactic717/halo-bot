@@ -1,32 +1,40 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Agent, Routine, RoutineTrigger } from '../../host/types';
-import { checkEndpoint } from '../../host/agui';
+import type { Agent, Routine, RoutineTrigger, Todo } from '../../host/types';
+import { checkEndpoint } from '../../host/endpoint';
 import { PERSONAS } from '../../host/personas';
-import { clampTrigger, MIN_INTERVAL_MINUTES } from '../../host/scheduler';
+import { MIN_INTERVAL_MINUTES } from '../../host/triggers';
 import { Avatar, AVATAR_COLORS } from './Avatar';
+import { FilesPane } from './Files';
 import {
   ChevronLeftIcon,
   ChevronsRightIcon,
   ClockIcon,
   FolderIcon,
-  GearIcon,
   MonitorIcon,
   PlayIcon,
   PlusIcon,
   RefreshIcon,
   SparkIcon,
+  StopIcon,
   TrashIcon,
 } from './Icons';
+import { NumberSetting, when } from './ui';
+import { Plan } from './Work';
+
+const TABS = { overview: 'Overview', files: 'Files', settings: 'Settings' };
+export type DetailsTab = keyof typeof TABS;
 
 interface DetailsProps {
   agent: Agent;
-  tab: 'details' | 'settings';
+  tab: DetailsTab;
+  todos: Todo[];
   routines: Routine[];
-  onTab: (tab: 'details' | 'settings') => void;
+  onTab: (tab: DetailsTab) => void;
   onClose: () => void;
   onUpdateAgent: (patch: Partial<Agent>) => Promise<void>;
   onDeleteAgent: () => Promise<void>;
   onOpenComputer: () => void;
+  onOpenFile: (path: string) => void;
 }
 
 export function describeTrigger(trigger: RoutineTrigger): string {
@@ -46,30 +54,29 @@ export function describeTrigger(trigger: RoutineTrigger): string {
   }
 }
 
-export function Details({ agent, tab, routines, onTab, onClose, onUpdateAgent, onDeleteAgent, onOpenComputer }: DetailsProps) {
+export function Details({ agent, tab, todos, routines, onTab, onClose, onUpdateAgent, onDeleteAgent, onOpenComputer, onOpenFile }: DetailsProps) {
   const [openRoutineId, setOpenRoutineId] = useState<string | null>(null);
-
-  useEffect(() => setOpenRoutineId(null), [agent.id]);
-
   const openRoutine = routines.find((r) => r.id === openRoutineId) ?? null;
 
   return (
-    <aside className="details" aria-label="Conversation details">
+    <aside className="details" aria-label={`About ${agent.name}`}>
       <div className="details__header">
-        {tab === 'settings' || openRoutine ? (
-          <button
-            className="icon-button"
-            onClick={() => (openRoutine ? setOpenRoutineId(null) : onTab('details'))}
-            aria-label="Back to details"
-          >
-            <ChevronLeftIcon />
-          </button>
+        {openRoutine ? (
+          <>
+            <button className="icon-button" onClick={() => setOpenRoutineId(null)} aria-label="Back">
+              <ChevronLeftIcon />
+            </button>
+            <span className="details__title">Routine</span>
+          </>
         ) : (
-          <button className="icon-button" onClick={() => onTab('settings')} aria-label="Agent settings">
-            <GearIcon />
-          </button>
+          <div className="tabs" role="tablist" aria-label={`About ${agent.name}`}>
+            {(Object.keys(TABS) as DetailsTab[]).map((id) => (
+              <button key={id} role="tab" aria-selected={tab === id} data-active={tab === id} onClick={() => onTab(id)}>
+                {TABS[id]}
+              </button>
+            ))}
+          </div>
         )}
-        <span className="details__title">{openRoutine ? 'Routine' : tab === 'settings' ? 'Settings' : agent.name}</span>
         <button className="icon-button" onClick={onClose} aria-label="Close details">
           <ChevronsRightIcon />
         </button>
@@ -77,24 +84,44 @@ export function Details({ agent, tab, routines, onTab, onClose, onUpdateAgent, o
 
       <div className="details__body">
         {openRoutine ? (
-          <RoutineEditor routine={openRoutine} onDone={() => setOpenRoutineId(null)} />
-        ) : tab === 'details' ? (
+          <RoutineEditor key={openRoutine.id} routine={openRoutine} onDone={() => setOpenRoutineId(null)} />
+        ) : tab === 'files' ? (
+          <FilesPane agent={agent} onOpen={onOpenFile} />
+        ) : tab === 'settings' ? (
+          <AgentSettings agent={agent} onUpdateAgent={onUpdateAgent} onDeleteAgent={onDeleteAgent} />
+        ) : (
           <>
             <ScreenPreview agent={agent} onOpen={onOpenComputer} />
-
+            <Plan todos={todos} />
             <TasksSection agent={agent} />
-
             <RoutinesSection agent={agent} routines={routines} onOpen={setOpenRoutineId} />
-
             <SkillsSection agent={agent} />
           </>
-        ) : (
-          <AgentSettings agent={agent} onUpdateAgent={onUpdateAgent} onDeleteAgent={onDeleteAgent} />
         )}
       </div>
     </aside>
   );
 }
+
+/** Standing work people ask for most. Made paused, so nothing starts before it has been read. */
+const READY_MADE: { name: string; prompt: string; daily_at?: string; weekdays_at?: string; every_minutes?: number; continuity?: boolean }[] = [
+  {
+    name: 'Morning brief',
+    weekdays_at: '08:30',
+    prompt: 'Prepare a short brief for today. Look at what is open from our last conversations, at your notes and at anything I asked you to watch. Send one message: what needs me today, what changed since yesterday, and what you will do next. Leave out anything that has not changed.',
+  },
+  {
+    name: 'Check-in',
+    daily_at: '18:00',
+    prompt: 'Look through what I asked you for that is not finished. If something is stuck, say what it needs from me in one line each. If nothing is stuck, answer with exactly: nothing new',
+  },
+  {
+    name: 'Watch a page',
+    every_minutes: 60,
+    continuity: true,
+    prompt: 'Open ADDRESS and compare it with what you saw last time. Tell me only what changed, with the old and the new value.',
+  },
+];
 
 function RoutinesSection({
   agent,
@@ -105,14 +132,8 @@ function RoutinesSection({
   routines: Routine[];
   onOpen: (id: string) => void;
 }) {
-  const create = async () => {
-    const routine = await window.halo.saveRoutine({
-      agentId: agent.id,
-      name: 'New routine',
-      prompt: '',
-      daily_at: '09:00',
-      enabled: false,
-    });
+  const create = async (from: Record<string, unknown> = { name: 'New routine', prompt: '', daily_at: '09:00' }) => {
+    const routine = await window.halo.saveRoutine({ ...from, agentId: agent.id, enabled: false });
     if (routine) onOpen(routine.id);
   };
 
@@ -125,7 +146,18 @@ function RoutinesSection({
         </button>
       </div>
 
-      {routines.length === 0 && <p className="empty-note">Routines are recurring tasks this bot runs on a schedule.</p>}
+      {routines.length === 0 && (
+        <>
+          <p className="empty-note">Work {agent.name} does by itself, on a schedule.</p>
+          <div className="ready-made">
+            {READY_MADE.map((routine) => (
+              <button className="btn" key={routine.name} onClick={() => void create(routine)}>
+                {routine.name}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
 
       {routines.map((routine) => (
         <button className="routine" key={routine.id} onClick={() => onOpen(routine.id)} aria-label={`Open routine ${routine.name}`}>
@@ -135,7 +167,7 @@ function RoutinesSection({
             <br />
             <span className="routine__when">
               {routine.triggers.map(describeTrigger).join(', ')}
-              {routine.enabled ? '' : ' · paused'}
+              {routine.enabled ? (routine.nextRunAt && routine.nextRunAt < Date.now() + 366 * 86_400_000 ? ` · next ${when(routine.nextRunAt)}` : '') : ' · paused'}
             </span>
           </span>
         </button>
@@ -172,24 +204,23 @@ function SkillsSection({ agent }: { agent: Agent }) {
 
       {skills.map((skill) => (
         <div key={skill.id}>
-          <button className="routine" onClick={() => setOpen(open === skill.id ? null : skill.id)}>
-            <SparkIcon />
-            <span style={{ flex: 1, minWidth: 0, textAlign: 'left' }}>
-              <span className="routine__name">{skill.name}</span>
-              <br />
-              <span className="routine__when">{skill.description || 'no description'}</span>
-            </span>
+          <div className="routine">
+            <button className="routine__open" aria-expanded={open === skill.id} onClick={() => setOpen(open === skill.id ? null : skill.id)}>
+              <SparkIcon />
+              <span style={{ flex: 1, minWidth: 0, textAlign: 'left' }}>
+                <span className="routine__name">{skill.name}</span>
+                <br />
+                <span className="routine__when">{skill.description || 'no description'}</span>
+              </span>
+            </button>
             <button
               className="icon-button"
               aria-label={`Delete ${skill.name}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                void window.halo.deleteSkill(agent.id, skill.name).then(load);
-              }}
+              onClick={() => confirm(`Delete the skill "${skill.name}"?`) && void window.halo.deleteSkill(agent.id, skill.name).then(load)}
             >
               <TrashIcon />
             </button>
-          </button>
+          </div>
           {open === skill.id && <div className="skill-body">{skill.body}</div>}
         </div>
       ))}
@@ -233,11 +264,9 @@ function TasksSection({ agent }: { agent: Agent }) {
               {task.kind} · {task.seconds}s{task.steps > 0 ? ` · ${task.steps} steps` : ''}
             </span>
           </span>
-          {task.kind !== 'shell' && (
-            <button className="icon-button" aria-label="Stop task" onClick={() => void window.halo.stopTask(task.id)}>
-              <TrashIcon />
-            </button>
-          )}
+          <button className="icon-button" aria-label={`Stop ${task.description || task.kind}`} title="Stop" onClick={() => void window.halo.stopTask(task.id)}>
+            <StopIcon />
+          </button>
         </div>
       ))}
     </div>
@@ -292,32 +321,33 @@ function RoutineEditor({ routine, onDone }: { routine: Routine; onDone: () => vo
   const [name, setName] = useState(routine.name);
   const [prompt, setPrompt] = useState(routine.prompt);
   const [triggers, setTriggers] = useState<RoutineTrigger[]>(routine.triggers.length ? routine.triggers : [EMPTY_TRIGGER]);
+  const [refused, setRefused] = useState('');
+  const [tried, setTried] = useState(false);
 
-  useEffect(() => {
-    setName(routine.name);
-    setPrompt(routine.prompt);
-    setTriggers(routine.triggers.length ? routine.triggers : [EMPTY_TRIGGER]);
-  }, [routine.id, routine.name, routine.prompt, routine.triggers]);
-
-  const save = (patch: Partial<Routine> = {}) => {
-    void window.halo.saveRoutine({
+  const save = async (patch: Partial<Routine> = {}) => {
+    const saved = await window.halo.saveRoutine({
       id: routine.id,
       agentId: routine.agentId,
       createdAt: routine.createdAt,
       runs: routine.runs,
       lastRunAt: routine.lastRunAt,
+      lastOutput: routine.lastOutput,
+      maxRunsPerDay: routine.maxRunsPerDay,
+      continuity: routine.continuity,
       enabled: routine.enabled,
       name,
       prompt,
       triggers,
       ...patch,
     });
+    // It used to answer with nothing at all, and the switch just did not move.
+    setRefused(saved ? '' : 'Twenty routines are already switched on, which is the limit. Pause one first.');
   };
 
   const setTrigger = (index: number, next: RoutineTrigger) => {
     const list = triggers.map((t, i) => (i === index ? next : t));
     setTriggers(list);
-    save({ triggers: list });
+    void save({ triggers: list });
   };
 
   return (
@@ -325,28 +355,41 @@ function RoutineEditor({ routine, onDone }: { routine: Routine; onDone: () => vo
       <div className="routine-editor__top">
         <button
           className="switch"
+          role="switch"
+          aria-checked={routine.enabled}
           data-on={routine.enabled}
           aria-label="Active"
-          onClick={() => save({ enabled: !routine.enabled })}
+          onClick={() => void save({ enabled: !routine.enabled })}
         />
         <span style={{ flex: 1 }}>{routine.enabled ? 'Active' : 'Paused'}</span>
         <button
           className="btn"
           onClick={() => {
+            if (!confirm(`Delete the routine "${routine.name}"?`)) return;
             void window.halo.deleteRoutine(routine.id);
             onDone();
           }}
         >
           Delete
         </button>
-        <button className="btn" data-variant="primary" onClick={() => void window.halo.runRoutine(routine.id)}>
-          <PlayIcon size={12} /> Test run
+        <button
+          className="btn"
+          data-variant="primary"
+          disabled={!prompt.trim()}
+          onClick={() => {
+            setTried(true);
+            void window.halo.runRoutine(routine.id);
+          }}
+        >
+          <PlayIcon size={12} /> Run now
         </button>
       </div>
+      {refused && <p className="setup__error" role="alert">{refused}</p>}
+      {tried && <p className="setting-row__desc" role="status">Started. What it does shows in the chat.</p>}
 
       <div className="field">
         <label>Name</label>
-        <input className="input" value={name} onChange={(e) => setName(e.target.value)} onBlur={() => save()} />
+        <input className="input" value={name} onChange={(e) => setName(e.target.value)} onBlur={() => void save()} />
       </div>
 
       <div className="field">
@@ -357,7 +400,7 @@ function RoutineEditor({ routine, onDone }: { routine: Routine; onDone: () => vo
           value={prompt}
           placeholder="What should happen each time this fires?"
           onChange={(e) => setPrompt(e.target.value)}
-          onBlur={() => save()}
+          onBlur={() => void save()}
         />
       </div>
 
@@ -374,7 +417,7 @@ function RoutineEditor({ routine, onDone }: { routine: Routine; onDone: () => vo
                   ? () => {
                       const list = triggers.filter((_, index) => index !== i);
                       setTriggers(list);
-                      save({ triggers: list });
+                      void save({ triggers: list });
                     }
                   : undefined
               }
@@ -386,7 +429,7 @@ function RoutineEditor({ routine, onDone }: { routine: Routine; onDone: () => vo
             onClick={() => {
               const list = [...triggers, EMPTY_TRIGGER];
               setTriggers(list);
-              save({ triggers: list });
+              void save({ triggers: list });
             }}
           >
             <PlusIcon size={13} /> Add another
@@ -396,14 +439,7 @@ function RoutineEditor({ routine, onDone }: { routine: Routine; onDone: () => vo
 
       <div className="field">
         <label>Most runs per day</label>
-        <input
-          className="input"
-          type="number"
-          min={1}
-          max={500}
-          value={routine.maxRunsPerDay ?? 24}
-          onChange={(e) => save({ maxRunsPerDay: Math.max(1, Number(e.target.value)) })}
-        />
+        <NumberSetting value={routine.maxRunsPerDay ?? 24} min={1} max={500} aria-label="Most runs per day" onSave={(maxRunsPerDay) => void save({ maxRunsPerDay })} />
         <div className="setting-row__desc">If it hits this, Halo pauses the routine instead of running it again.</div>
       </div>
 
@@ -419,9 +455,11 @@ function RoutineEditor({ routine, onDone }: { routine: Routine; onDone: () => vo
         </div>
         <button
           className="switch"
+          role="switch"
+          aria-checked={routine.continuity === true}
           data-on={routine.continuity === true}
           aria-label="Remember its last report"
-          onClick={() => save({ continuity: !routine.continuity })}
+          onClick={() => void save({ continuity: !routine.continuity })}
         />
       </div>
 
@@ -499,13 +537,7 @@ function TriggerRow({
       {trigger.kind === 'webhook' ? (
         <WebhookUrl token={trigger.token} />
       ) : trigger.kind === 'interval' ? (
-        <input
-          className="input"
-          type="number"
-          min={MIN_INTERVAL_MINUTES}
-          value={trigger.everyMinutes}
-          onChange={(e) => onChange(clampTrigger({ kind: 'interval', everyMinutes: Number(e.target.value) }))}
-        />
+        <NumberSetting value={trigger.everyMinutes} min={MIN_INTERVAL_MINUTES} max={7 * 24 * 60} aria-label="Minutes between runs" onSave={(everyMinutes) => onChange({ kind: 'interval', everyMinutes })} />
       ) : (
         <input className="input" type="time" value={time} onChange={(e) => changeTime(e.target.value)} />
       )}
@@ -536,7 +568,7 @@ function WebhookUrl({ token }: { token: string }) {
       className="input"
       readOnly
       value={copied ? 'Copied' : url || 'listener not running'}
-      title={url ? `POST or GET ${url} to run this routine` : 'The webhook listener could not start'}
+      title={url ? `POST to ${url} to run this routine. Whatever is sent along is handed to the bot.` : 'The webhook listener could not start'}
       onFocus={(e) => e.currentTarget.select()}
       onClick={() => {
         if (!url) return;
@@ -758,6 +790,8 @@ function AgentSettings({
           </div>
           <button
             className="switch"
+            role="switch"
+            aria-checked={agent.notifications}
             data-on={agent.notifications}
             aria-label="Notifications"
             onClick={() => void onUpdateAgent({ notifications: !agent.notifications })}
@@ -795,6 +829,8 @@ function AgentSettings({
             </div>
             <button
               className="switch"
+              role="switch"
+              aria-checked={agent.boxNetwork === true}
               data-on={agent.boxNetwork === true}
               aria-label="Network in its box"
               onClick={() => void onUpdateAgent({ boxNetwork: !agent.boxNetwork })}

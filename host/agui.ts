@@ -1,6 +1,7 @@
 // AG-UI as the way a foreign agent arrives is OpenBot's design (MIT, (c) 2026 CopilotKit). See NOTICE.
 import type { ToolSchema } from './provider.ts';
 import { ProviderError } from './provider.ts';
+import { checkEndpoint } from './endpoint.ts';
 
 /**
  * Speaking to an agent somebody else wrote.
@@ -65,31 +66,6 @@ export interface AgUiOptions {
 /** A single model call that has produced nothing for this long is treated as hung, as with the provider. */
 const IDLE_TIMEOUT_MS = 10 * 60_000;
 
-/**
- * The endpoint check.
- *
- * Only a person types this, in the bot's settings — no tool can set it, which is the real boundary.
- * What is left is catching the shapes that are a mistake rather than a decision: a non-http scheme,
- * and the cloud metadata address, which is never what somebody meant and is the one private address
- * worth naming. Loopback and the LAN stay allowed, because on a desktop the whole point is the
- * LangGraph server the user just started on their own machine.
- */
-export function checkEndpoint(url: string): { ok: true; url: string } | { ok: false; reason: string } {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return { ok: false, reason: 'that is not a URL' };
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return { ok: false, reason: 'an agent endpoint has to be http or https' };
-  }
-  if (/^(169\.254\.169\.254|metadata\.google\.internal|metadata\.goog)$/i.test(parsed.hostname)) {
-    return { ok: false, reason: 'that is a cloud metadata address, which holds credentials rather than an agent' };
-  }
-  return { ok: true, url: parsed.toString() };
-}
-
 function parseArgs(raw: string): Record<string, unknown> {
   if (!raw.trim()) return {};
   try {
@@ -123,6 +99,7 @@ export async function runAgUi(options: AgUiOptions): Promise<AgUiRun> {
   const guard = new AbortController();
   const onAbort = () => guard.abort();
   options.signal?.addEventListener('abort', onAbort, { once: true });
+  if (options.signal?.aborted) guard.abort();
   let idle = setTimeout(() => guard.abort(), IDLE_TIMEOUT_MS);
   const touch = () => {
     clearTimeout(idle);
@@ -212,31 +189,36 @@ export async function runAgUi(options: AgUiOptions): Promise<AgUiRun> {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    touch();
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split('\n');
-    buffer = lines.pop() ?? '';
-    for (const line of lines) {
-      const trimmed = line.trim();
-      // SSE, but some servers stream bare JSON lines. Both are read, because refusing the second
-      // would mean rejecting working agents over a framing detail.
-      const payload = trimmed.startsWith('data:') ? trimmed.slice(5).trim() : trimmed;
-      if (!payload || payload === '[DONE]' || payload.startsWith(':') || payload.startsWith('event:') || payload.startsWith('id:')) {
-        continue;
-      }
-      try {
-        handle(JSON.parse(payload) as AgUiEvent);
-      } catch {
-        // An unparseable frame is one frame, not the end of the run.
-      }
+  const read = (line: string) => {
+    const trimmed = line.trim();
+    // SSE, but some servers stream bare JSON lines. Both are read, because refusing the second
+    // would mean rejecting working agents over a framing detail.
+    const payload = trimmed.startsWith('data:') ? trimmed.slice(5).trim() : trimmed;
+    if (!payload || payload === '[DONE]' || payload.startsWith(':') || payload.startsWith('event:') || payload.startsWith('id:')) return;
+    try {
+      handle(JSON.parse(payload) as AgUiEvent);
+    } catch {
+      // An unparseable frame is one frame, not the end of the run.
     }
+  };
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      touch();
+      buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      // The last event does not always end its line before the stream does.
+      buffer = done ? '' : (lines.pop() ?? '');
+      lines.forEach(read);
+      if (done) break;
+    }
+  } catch (error) {
+    if (guard.signal.aborted && !options.signal?.aborted) throw new ProviderError('the agent endpoint stopped responding');
+    throw error;
+  } finally {
+    clearTimeout(idle);
+    options.signal?.removeEventListener('abort', onAbort);
   }
-
-  clearTimeout(idle);
-  options.signal?.removeEventListener('abort', onAbort);
 
   if (runError && !text.trim() && calls.size === 0) throw new ProviderError(runError);
 

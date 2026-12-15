@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MemoryStore } from './memory.ts';
 import { Store } from './store.ts';
-import { isOverDailyCap, nextRun } from './scheduler.ts';
+import { isOverDailyCap } from './scheduler.ts';
+import { nextRun } from './triggers.ts';
 import {
   dangerFinding,
   decide,
@@ -18,7 +19,7 @@ import {
   summarize,
   type ActionSummary,
 } from './policy.ts';
-import { commandPrefixOf, Runner } from './runner.ts';
+import { Runner } from './runner.ts';
 import type { ComputerPort } from './tools.ts';
 
 /** Enough of a browser to build a Runner. None of these tests reach it. */
@@ -27,11 +28,14 @@ function stubComputer(): ComputerPort {
     ensure: async () => {},
     handOver: async () => {},
     navigate: async () => ({ url: '', title: '' }),
+    address: () => '',
     act: async () => '',
     readPage: async () => '',
     screenshot: async () => '',
     snapshot: async () => '',
-    describeRef: () => undefined,
+    describeTarget: async () => undefined,
+    search: async () => [],
+    look: async () => ({ text: '', path: '' }),
   };
 }
 import { AuditLog, redact, scrub } from './audit.ts';
@@ -39,19 +43,19 @@ import type { AuditRow } from './types.ts';
 import { initLog, log, recentLog } from './log.ts';
 import { preflight } from './scheduler.ts';
 import { checkExpression, matchesExpression } from './expression.ts';
-import { checkEndpoint } from './agui.ts';
+import { checkEndpoint } from './endpoint.ts';
 import { FENCE_TAG, fenceContent, fenceRules, fenceToolResult } from './fence.ts';
 import { parseTrigger, describeTrigger, TOOLS_BY_NAME } from './tools.ts';
 import { DEFAULT_SETTINGS } from './store.ts';
 import type { RoutineTrigger } from './types.ts';
 import { mentionedNames } from './mentions.ts';
 import { buildPortableBot, parsePortableBot } from './portable.ts';
-import { compactHistory, estimateTokens } from './compaction.ts';
-import { classifyProviderError, describeFailure, listModels, providerFor, rankModels, type ChatMessage } from './provider.ts';
+import { classifyProviderError, describeFailure, listModels, providerFor, rankModels } from './provider.ts';
 import { MCP_CATALOG } from './catalog.ts';
 import { missingFields, specArgs } from './mcp.ts';
 import { PLUGIN_CATEGORIES, SHELF_LIMIT, fuzzyScore, parseMcpConfig, shelves } from './plugins.ts';
-import { NEVER, MAX_ENABLED_ROUTINES, MIN_INTERVAL_MINUTES, clampTrigger, clampTriggers, enabledSlot } from './scheduler.ts';
+import { MAX_ENABLED_ROUTINES, enabledSlot } from './scheduler.ts';
+import { NEVER, MIN_INTERVAL_MINUTES, clampTrigger, clampTriggers } from './triggers.ts';
 import { PERSONAS, languageSection, personaSection, REPLY_LANGUAGES } from './personas.ts';
 import { n8nRoot } from './n8n.ts';
 import { buildSystemPrompt } from './prompt.ts';
@@ -169,24 +173,6 @@ test('prose that mentions a dangerous command is not a dangerous command', () =>
   assert.ok(dangerFinding('powershell -Command "Remove-Item D:\\x -Recurse -Force"'));
 });
 
-test('an "always allow" is scoped to the command it was granted for', () => {
-  assert.equal(commandPrefixOf('git push origin main'), 'git push');
-  assert.equal(commandPrefixOf('npm  install --save-dev vite'), 'npm install');
-  // A path or a flag is not a subcommand: those change every run and the rule would fire once.
-  assert.equal(commandPrefixOf('node D:\\scripts\\build.mjs'), 'node');
-  assert.equal(commandPrefixOf('Get-ChildItem -Path C:\\'), 'get-childitem');
-
-  const granted = settings({
-    localExecution: 'ask',
-    rules: [{ id: '1', when: 'Run "git status" on your computer', decision: 'allow', surface: 'external_shell', intent: 'run_command', commandPrefix: 'git status' }],
-  });
-  const cmd = (command: string) => summarize('ExternalShell', { command });
-  assert.equal(decide(granted, 'external_shell', cmd('git status --short')), 'allow');
-  // The thing the old blanket rule let through: a different command entirely.
-  assert.equal(decide(granted, 'external_shell', cmd('curl https://example.com -o D:\\payload.exe')), 'ask');
-  assert.equal(decide(granted, 'external_shell', cmd('git push --force')), 'ask');
-});
-
 test('deny beats allow whatever order the rules are in', () => {
   const both = settings({
     localExecution: 'allow',
@@ -274,6 +260,9 @@ test('a box command that reaches out of the box is treated as touching the machi
   assert.equal(reachesOutsideBox('Get-Content C:\\Users\\me\\taxes.xlsx', box), true);
   assert.equal(reachesOutsideBox('Get-ChildItem $env:USERPROFILE', box), true);
   assert.equal(reachesOutsideBox('cd ..\\..\\secrets; dir', box), true);
+  assert.equal(reachesOutsideBox('Get-Content \\\\nas\\family\\taxes.xlsx', box), true);
+  // Two backslashes in a pattern are one, and TEMP in a box is the box's own.
+  assert.equal(reachesOutsideBox("$_.Path -split '\\\\'; $_ -split '[\\\\/|]img_'; Set-Content $env:TEMP\\x.txt 1", box), false);
 
   const escaping = summarize('Shell', { command: 'Get-Content C:\\Users\\me\\taxes.xlsx' }, box);
   assert.equal(escaping.outsideBox, true);
@@ -315,28 +304,6 @@ test('@mentions match whole names, case-insensitively', () => {
   assert.deepEqual(mentionedNames(names, '@Archive and @Scout both'), ['Scout', 'Archive']);
   assert.deepEqual(mentionedNames(names, 'no mentions here'), []);
   assert.deepEqual(mentionedNames(names, 'email me at scout@example.com'), []);
-});
-
-test('compaction keeps the tail and never orphans a tool result', async () => {
-  const long: ChatMessage[] = [];
-  for (let i = 0; i < 40; i++) {
-    long.push({ role: 'user', content: `question ${i} `.repeat(80) });
-    long.push({ role: 'assistant', content: '', tool_calls: [{ id: `c${i}`, type: 'function', function: { name: 'Shell', arguments: '{}' } }] });
-    long.push({ role: 'tool', tool_call_id: `c${i}`, name: 'Shell', content: `output ${i} `.repeat(60) });
-  }
-
-  assert.ok(estimateTokens(long) > 5000);
-
-  // The summariser is stubbed by pointing the provider at a server that is not there:
-  // compaction must then leave the history untouched rather than dropping turns.
-  const offline = { ...DEFAULT_SETTINGS.provider, baseUrl: 'http://127.0.0.1:9', model: 'none' };
-  const unchanged = await compactHistory(offline, long, { tokenBudget: 1000, keepLast: 12 });
-  assert.equal(unchanged.compacted, false);
-  assert.equal(unchanged.messages.length, long.length);
-
-  // A short history is never compacted at all.
-  const short = await compactHistory(offline, long.slice(0, 6), { tokenBudget: 1, keepLast: 12 });
-  assert.equal(short.compacted, false);
 });
 
 test('model ranking prefers tool-capable models that fit in memory', () => {
@@ -537,8 +504,8 @@ test('every catalogue entry is launchable and lands on a real shelf', () => {
     assert.ok(spec.name.trim().length > 0, `${spec.id} has no name`);
     assert.ok(spec.description.trim().length > 0, `${spec.id} has no description`);
     assert.ok(categories.has(spec.category), `${spec.id} sits on an unknown shelf: ${spec.category}`);
-    assert.ok(spec.command.trim().length > 0, `${spec.id} has no command`);
-    assert.ok(spec.args.length > 0, `${spec.id} has no arguments`);
+    // It runs here by a command, or it lives somewhere and has an address.
+    assert.ok(spec.url ? spec.url.startsWith('https://') : spec.command.trim() && spec.args.length > 0, `${spec.id} has neither a command nor an address`);
     assert.ok(spec.source?.startsWith('https://'), `${spec.id} has no source link`);
     // a field is either a secret (env) or a command-line value (setup) — never silently both
     for (const field of [...(spec.requires ?? []), ...(spec.setup ?? [])]) {
@@ -908,7 +875,9 @@ test('a deleted bot leaves nothing behind that can bring it back', () => {
   const store = new Store(root);
   const agent = store.createAgent({ name: 'Scout' });
   store.appendLlm(agent.id, { role: 'user', content: 'hello' });
-  store.appendLlm(agent.id, { role: 'user', content: 'in a room' }, 'room-1');
+  // In a room each bot keeps its own side, under the room's folder.
+  const room = store.createChannel('Office', [agent.id]);
+  store.appendLlm(room.id, { role: 'user', content: 'in a room' }, agent.id);
   assert.equal(store.llmHistory(agent.id).length, 1);
 
   store.deleteAgent(agent.id);
@@ -916,7 +885,8 @@ test('a deleted bot leaves nothing behind that can bring it back', () => {
   // The cached model history has to go with it. A copy still in memory would be written back out by
   // the next append and recreate the folder this call just deleted.
   assert.deepEqual(store.llmHistory(agent.id), []);
-  assert.deepEqual(store.llmHistory(agent.id, 'room-1'), []);
+  assert.deepEqual(store.llmHistory(room.id, agent.id), []);
+  assert.equal(existsSync(store.agentDir(room.id)), true, 'the room itself stays');
   assert.equal(existsSync(store.agentDir(agent.id)), false);
 });
 

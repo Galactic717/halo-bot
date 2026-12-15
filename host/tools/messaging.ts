@@ -1,22 +1,21 @@
 // Talking in the conversation.
 import { existsSync } from 'node:fs';
-import { normalize } from 'node:path';
 // Type-only on the way back (scheduler imports Runner as a type), so this is not a runtime cycle.
-import { str, type Tool } from './core.ts';
+import { boxPath, str, type Tool } from './core.ts';
 
 export const MESSAGING_TOOLS: Tool[] = [
   {
     schema: {
       name: 'SendMessage',
       description:
-        'Say something to the user in the chat. This is the ONLY way the user hears from you - plain assistant text is never delivered. Use it to report progress, ask a question, or hand over finished work.',
+        'Send the user a message while you are still working: that you have started something long, what you have found so far, or a picture. Your last reply of the turn reaches them by itself, without this.',
       parameters: {
         type: 'object',
         properties: {
           text: { type: 'string', description: 'Markdown message shown in the chat.' },
           images: {
             type: 'array',
-            description: 'Absolute paths of images to show inside this message. Only paths a tool actually returned.',
+            description: 'Images from your box to show inside this message.',
             items: { type: 'string' },
           },
         },
@@ -25,13 +24,14 @@ export const MESSAGING_TOOLS: Tool[] = [
     },
     async run(ctx, args) {
       const text = str(args.text).trim();
+      // Only what is in the box: a path anywhere else would show, and confirm the existence of, any file here.
       const images = (Array.isArray(args.images) ? args.images : [])
         .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-        .map((path) => ({ path: normalize(path) }))
+        .map((path) => ({ path: boxPath(ctx, path) }))
         .filter((image) => existsSync(image.path));
       if (!text && images.length === 0) return { output: 'Nothing sent: text was empty.', isError: true };
       ctx.sendMessage(text, images);
-      return { output: `${images.length ? `Delivered with ${images.length} image(s).` : 'Delivered to the user.'} If the work is done, stop: end your turn without calling another tool.` };
+      return { output: `Delivered${images.length ? ` with ${images.length} image(s)` : ''}. If that was the result, you are done: end your turn. If not, carry on.` };
     },
   },
 
@@ -49,14 +49,14 @@ export const MESSAGING_TOOLS: Tool[] = [
       },
     },
     async run(ctx, args) {
-      const transcript = ctx.store.transcript(ctx.agentId);
+      const transcript = ctx.store.transcript(ctx.conversationId);
       const target = str(args.message_id)
         ? transcript.find((m) => m.id === str(args.message_id))
         : [...transcript].reverse().find((m) => m.role === 'user');
       if (!target) return { output: 'No such message.', isError: true };
-      const reactions = [...(target.reactions ?? []), str(args.emoji)];
-      ctx.store.updateMessage(ctx.agentId, target.id, { reactions });
-      ctx.emit({ type: 'message.patch', agentId: ctx.agentId, messageId: target.id, reactions });
+      const reactions = [...new Set([...(target.reactions ?? []), str(args.emoji)])];
+      ctx.store.updateMessage(ctx.conversationId, target.id, { reactions });
+      ctx.emit({ type: 'message.patch', agentId: ctx.conversationId, messageId: target.id, reactions });
       return { output: 'Reaction added.' };
     },
   },

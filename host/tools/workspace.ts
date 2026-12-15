@@ -59,11 +59,14 @@ export const WORKSPACE_TOOLS: Tool[] = [
         return { output: `${basename(p)} is a binary file (${statSync(p).size} bytes). Use Shell to inspect it.`, isError: true };
       }
 
-      const lines = readFileSync(p, 'utf8').split('\n');
+      // The text as it is. With a number in front of every line, a small model took the numbers for part
+      // of the file and wrote code to strip them; a mark at the very start did the same.
+      const lines = readFileSync(p, 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/);
       const offset = Math.max(0, num(args.offset, 0));
       const limit = num(args.limit, 800);
-      const slice = lines.slice(offset, offset + limit).map((l, i) => `${offset + i + 1}\t${l}`);
-      return { output: clip(slice.join('\n')) };
+      const end = Math.min(lines.length, offset + limit);
+      const part = offset > 0 || end < lines.length ? `[lines ${offset + 1} to ${end} of ${lines.length}${end < lines.length ? `; offset ${end} reads on` : ''}]\n` : '';
+      return { output: clip(`${part}${lines.slice(offset, end).join('\n')}`) };
     },
   },
 
@@ -76,7 +79,10 @@ export const WORKSPACE_TOOLS: Tool[] = [
     async run(ctx, args) {
       const p = boxPath(ctx, str(args.path));
       mkdirSync(dirname(p), { recursive: true });
-      writeFileSync(p, str(args.content), 'utf8');
+      // Windows PowerShell takes a script without a mark at the start for the old code page, and every letter
+      // in it that is not Latin for something else.
+      const mark = /\.psm?1$/i.test(p) && /[^ -~\s]/.test(str(args.content)) ? '\uFEFF' : '';
+      writeFileSync(p, mark + str(args.content), 'utf8');
       return { output: `Wrote ${str(args.content).length} characters to ${relative(ctx.store.boxDir(ctx.agentId), p) || basename(p)}` };
     },
   },
@@ -87,7 +93,7 @@ export const WORKSPACE_TOOLS: Tool[] = [
       description: 'Replace an exact string inside a file in your box.',
       parameters: {
         type: 'object',
-        properties: { path: { type: 'string' }, old_string: { type: 'string' }, new_string: { type: 'string' } },
+        properties: { path: { type: 'string' }, old_string: { type: 'string' }, new_string: { type: 'string' }, all: { type: 'boolean', description: 'Replace every occurrence.' } },
         required: ['path', 'old_string', 'new_string'],
       },
     },
@@ -95,10 +101,19 @@ export const WORKSPACE_TOOLS: Tool[] = [
       const p = boxPath(ctx, str(args.path));
       if (!existsSync(p)) return { output: `No such file: ${str(args.path)}`, isError: true };
       const cur = readFileSync(p, 'utf8');
-      const old = str(args.old_string);
-      if (!cur.includes(old)) return { output: 'old_string not found in the file.', isError: true };
-      writeFileSync(p, cur.replace(old, str(args.new_string)), 'utf8');
-      return { output: 'Edited.' };
+      let old = str(args.old_string);
+      let next = str(args.new_string);
+      if (!old) return { output: 'old_string is empty. Give the exact text to replace, or use Write for a new file.', isError: true };
+      // The model sees and writes plain newlines; a file made on Windows has the other kind.
+      if (!cur.includes(old) && cur.includes('\r\n')) [old, next] = [old, next].map((s) => s.replace(/\r?\n/g, '\r\n')) as [string, string];
+      const found = cur.split(old).length - 1;
+      if (found === 0) return { output: 'old_string not found in the file. Read it again and copy the text exactly.', isError: true };
+      if (found > 1 && args.all !== true) {
+        return { output: `old_string is in the file ${found} times. Include more of the lines around it so it names one place, or set all to true.`, isError: true };
+      }
+      // Joined, not replace(): in a replacement string $& and $1 mean something, and code is full of them.
+      writeFileSync(p, cur.split(old).join(next), 'utf8');
+      return { output: found > 1 ? `Replaced in ${found} places.` : 'Edited.' };
     },
   },
 
