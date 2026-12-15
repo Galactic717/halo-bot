@@ -28,10 +28,10 @@ const KNOWN = [
 const MIN_WINDOW = 8192;
 
 const CLOUD = [
-  { label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', hint: 'google/gemma-4-26b-a4b-it:free' },
-  { label: 'x.ai', baseUrl: 'https://api.x.ai/v1', hint: 'grok-4' },
-  { label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', hint: 'gpt-4.1' },
-  { label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', hint: 'deepseek-chat' },
+  { label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1' },
+  { label: 'x.ai', baseUrl: 'https://api.x.ai/v1' },
+  { label: 'OpenAI', baseUrl: 'https://api.openai.com/v1' },
+  { label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1' },
 ];
 
 /** First run: find a model server before the user meets their first bot. */
@@ -40,19 +40,25 @@ export function Setup({ settings, onSave, onDone }: SetupProps) {
   const [found, setFound] = useState<Candidate[]>([]);
   const [choice, setChoice] = useState<{ baseUrl: string; apiKey: string; model: string } | null>(null);
   const [manual, setManual] = useState({ baseUrl: '', apiKey: '', model: '' });
+  /** What the hosted service says it has. A name written into Halo is out of date by the next release. */
+  const [offered, setOffered] = useState<string[]>([]);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<string>('');
 
   const scan = async () => {
     setScanning(true);
-    const hits: Candidate[] = [];
-    for (const server of KNOWN) {
-      const models = await window.halo.probeProvider(server.baseUrl, server.apiKey);
-      if (Array.isArray(models) && models.length > 0) {
+    // A launcher's port counts too: the model may have been started from its own window.
+    const { launchers } = await window.halo.localModels();
+    const ports = [...new Set(launchers.map((l) => l.port))].map((port) => ({ label: 'llama.cpp', baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: '' }));
+    const asked = await Promise.all(
+      [...KNOWN, ...ports].map(async (server): Promise<Candidate[]> => {
+        const models = await window.halo.probeProvider(server.baseUrl, server.apiKey);
+        if (!Array.isArray(models) || models.length === 0) return [];
         const info = await window.halo.serverInfo(server.baseUrl).catch(() => undefined);
-        hits.push({ label: server.label, baseUrl: server.baseUrl, models, ...(info ? { info } : {}) });
-      }
-    }
+        return [{ label: server.label, baseUrl: server.baseUrl, models, ...(info ? { info } : {}) }];
+      }),
+    );
+    const hits = asked.flat();
     setFound(hits);
     setScanning(false);
     const first = hits[0];
@@ -109,17 +115,12 @@ export function Setup({ settings, onSave, onDone }: SetupProps) {
           </button>
         </div>
 
-        <LocalModels settings={settings} onSave={onSave} />
-
-        {scanning && <p className="empty-note">Looking for a model server that is already running…</p>}
-        {!scanning && found.length === 0 && <p className="empty-note">No model server is running. Start one above, or open Ollama or LM Studio and look again.</p>}
-
         {found.map((candidate) => (
           <div className="card setup__server" key={candidate.baseUrl}>
             <div className="setting-row" style={{ borderBottom: 'none' }}>
               <div className="setting-row__text">
                 <div>
-                  {candidate.label} <span className="setting-row__desc">· {candidate.models.length} models</span>
+                  {candidate.label} <span className="setting-row__desc">· running{candidate.models.length > 1 ? ` · ${candidate.models.length} models` : ''}</span>
                 </div>
                 <div className="setting-row__desc">
                   {candidate.baseUrl}
@@ -155,6 +156,11 @@ export function Setup({ settings, onSave, onDone }: SetupProps) {
           </div>
         ))}
 
+        <LocalModels settings={settings} onSave={onSave} />
+
+        {scanning && <p className="empty-note">Looking for a model server that is already running…</p>}
+        {!scanning && found.length === 0 && <p className="empty-note">No model server is running. Start one above, or open Ollama or LM Studio and look again.</p>}
+
         <div className="section-label" style={{ marginTop: 20 }}>Hosted</div>
         <div className="setup__cloud">
           {CLOUD.map((server) => (
@@ -163,7 +169,7 @@ export function Setup({ settings, onSave, onDone }: SetupProps) {
               className="btn"
               data-variant={manual.baseUrl === server.baseUrl ? 'primary' : undefined}
               // Clicked again it closes, and the model found on this computer is the choice again.
-              onClick={() => setManual(manual.baseUrl === server.baseUrl ? { baseUrl: '', apiKey: '', model: '' } : { baseUrl: server.baseUrl, apiKey: '', model: server.hint })}
+              onClick={() => setManual(manual.baseUrl === server.baseUrl ? { baseUrl: '', apiKey: '', model: '' } : { baseUrl: server.baseUrl, apiKey: '', model: '' })}
             >
               {server.label}
             </button>
@@ -184,11 +190,25 @@ export function Setup({ settings, onSave, onDone }: SetupProps) {
                 value={manual.apiKey}
                 placeholder="paste your key"
                 onChange={(e) => setManual({ ...manual, apiKey: e.target.value })}
+                onBlur={() => {
+                  if (manual.apiKey.trim()) void window.halo.probeProvider(manual.baseUrl, manual.apiKey.trim()).then((list) => (Array.isArray(list) ? setOffered(list) : setTestResult(list.error)));
+                }}
               />
             </div>
             <div className="field">
               <label>Model</label>
-              <input className="input" value={manual.model} onChange={(e) => setManual({ ...manual, model: e.target.value })} />
+              <input
+                className="input"
+                value={manual.model}
+                list="halo-hosted-models"
+                placeholder={offered.length ? `choose from ${offered.length}, or type its name` : 'the list comes once the key is in'}
+                onChange={(e) => setManual({ ...manual, model: e.target.value })}
+              />
+              <datalist id="halo-hosted-models">
+                {offered.map((model) => (
+                  <option key={model} value={model} />
+                ))}
+              </datalist>
             </div>
           </div>
         )}
@@ -199,7 +219,7 @@ export function Setup({ settings, onSave, onDone }: SetupProps) {
           <button
             className="btn"
             data-variant="primary"
-            disabled={testing || (!manual.baseUrl && !choice?.model)}
+            disabled={testing || !(manual.baseUrl ? manual.model.trim() : choice?.model)}
             onClick={() => void finish(manual.baseUrl ? manual : choice!)}
           >
             {testing ? 'Checking…' : (

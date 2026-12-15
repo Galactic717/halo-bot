@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, powerMonitor, shell, safeStorage, Notification, Tray, Menu, nativeImage, type Rectangle } from 'electron';
+import { app, BrowserWindow, dialog, powerMonitor, screen, shell, safeStorage, Notification, Tray, Menu, nativeImage, type Rectangle } from 'electron';
 import { join, basename, extname } from 'node:path';
 import { totalmem } from 'node:os';
 import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, copyFileSync } from 'node:fs';
@@ -81,7 +81,12 @@ function windowStatePath() {
 function loadWindowState(): { width: number; height: number; x?: number; y?: number; maximized?: boolean } {
   try {
     const raw = JSON.parse(readFileSync(windowStatePath(), 'utf8'));
-    if (typeof raw.width === 'number' && typeof raw.height === 'number') return raw;
+    if (typeof raw.width === 'number' && typeof raw.height === 'number') {
+      // Where it was may be a monitor that is not there any more; then only its size is kept.
+      const bar = { x: raw.x ?? 0, y: raw.y ?? 0, width: raw.width, height: 40 };
+      const seen = screen.getAllDisplays().some(({ workArea: w }) => bar.x < w.x + w.width - 80 && bar.x + bar.width > w.x + 80 && bar.y < w.y + w.height - 40 && bar.y + bar.height > w.y);
+      return seen ? raw : { width: raw.width, height: raw.height, maximized: raw.maximized };
+    }
   } catch { /* first run */ }
   return { width: 1180, height: 820 };
 }
@@ -231,7 +236,7 @@ async function checkProvider(force = false) {
         ok: false,
         baseUrl: provider.baseUrl,
         model: '',
-        error: 'no model chosen yet — pick one in Settings → Model',
+        error: 'No model is chosen yet.',
         kind: 'model',
       });
     }
@@ -250,7 +255,7 @@ async function checkProvider(force = false) {
         ok: false,
         baseUrl: provider.baseUrl,
         model: provider.model,
-        error: `${provider.model} does not support tool calling — pick another model`,
+        error: `${provider.model} cannot call tools, so a bot cannot work with it.`,
         kind: 'model',
       });
       return;
@@ -264,7 +269,7 @@ async function checkProvider(force = false) {
         ok,
         baseUrl: provider.baseUrl,
         model: provider.model,
-        ...(ok ? {} : { error: 'the server answered but offers no models', kind: 'model' as const }),
+        ...(ok ? {} : { error: 'The model server answers but has no models.', kind: 'model' as const }),
       });
     }
   } catch (error) {

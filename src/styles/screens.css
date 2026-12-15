@@ -172,4 +172,15 @@
   .sidebar__list, .sidebar__work, .sidebar__footer { padding-inline: var(--space-2); }
   .app { grid-template-columns: var(--sidebar-width) minmax(0, 1fr) auto !important; }
   .modal { width: 96vw; }
+  .modal:has(> .modal__nav) { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .modal__nav { flex-direction: row; overflow-x: auto; padding: var(--space-2); }
+  .modal__body { padding: var(--space-4); }
+  .setting-row { flex-wrap: wrap; row-gap: var(--space-2); }
+  .setting-row:has(> .input, > select) > .setting-row__text { flex-basis: 100%; }
+  .provider-banner { flex-wrap: wrap; }
+  .provider-banner span { flex-basis: 70%; white-space: normal; }
+  .shelf__grid[data-columns="2"] { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Nine launchers are a screen and a half, and the choice of a hosted model is under them. */
+.setup .local { max-height: 330px; overflow-y: auto; }

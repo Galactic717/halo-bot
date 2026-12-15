@@ -54,7 +54,7 @@ export function App() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [screen, setScreen] = useState<Screen>('chat');
   const [overlay, setOverlay] = useState<Overlay>(null);
-  const [detailsTab, setDetailsTab] = useState<DetailsTab | null>(() => (window.innerWidth < 1080 ? null : 'overview'));
+  const [detailsTab, setDetailsTab] = useState<DetailsTab | null>(() => (window.innerWidth <= 1060 ? null : 'overview'));
   const [file, setFile] = useState<{ agentId: string; path: string } | null>(null);
   const [goTo, setGoTo] = useState<string>();
 
@@ -143,6 +143,14 @@ export function App() {
     })();
     return unsubscribe;
   }, [open]);
+
+  // Made narrow, the window has no room for the details beside the chat, and they would cover it.
+  useEffect(() => {
+    const narrow = window.matchMedia('(max-width: 1060px)');
+    const close = () => narrow.matches && setDetailsTab(null);
+    narrow.addEventListener('change', close);
+    return () => narrow.removeEventListener('change', close);
+  }, []);
 
   const theme = settings?.theme;
   useEffect(() => {
