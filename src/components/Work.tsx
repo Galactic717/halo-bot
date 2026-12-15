@@ -60,7 +60,7 @@ export function Work({ agents, approvals, onOpen }: { agents: Agent[]; approvals
                 run.agentId,
                 <>
                   <span className="work-row__about">
-                    {run.plan.find((t) => t.status === 'in_progress')?.content ?? 'Working'} · {duration((Date.now() - run.since) / 1000)}
+                    {approvals.some((a) => a.agentId === run.agentId) ? 'Waiting for your answer' : (run.plan.find((t) => t.status === 'in_progress')?.content ?? 'Working')} · {duration((Date.now() - run.since) / 1000)}
                     {run.plan.length > 0 && ` · ${run.plan.filter((t) => t.status === 'completed').length} of ${run.plan.length}`}
                   </span>
                   {run.tasks.map((task) => (

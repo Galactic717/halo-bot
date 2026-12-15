@@ -84,6 +84,8 @@ export interface ToolCallRecord {
   endedAt?: number;
   result?: string;
   error?: string;
+  /** What a command wrote in the box, by path: the command's own text does not say. */
+  files?: string[];
 }
 
 export interface WidgetOption {

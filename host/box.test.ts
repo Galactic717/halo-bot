@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { boxHelper, confineBox, confinementProblem, forgetBox, verifyConfinement } from './box.ts';
+import { botOn } from './fixtures/scripted.ts';
 import { runShell } from './tools.ts';
 
 /**
@@ -229,4 +230,17 @@ test('a long line comes back as one line', { skip }, async () => {
   // It used to be cut at 120 characters: "10:07" on one line and ":11 WARN" on the next.
   assert.match(out, /server\.log:1:10:07:11 WARN order 7391 rejected .* end/);
   assert.doesNotMatch(out, /[ \t]{20,}\r?\n/, 'and a table is not padded out to the width of the window');
+});
+
+test('a file a command made is on its card, so it can be opened from the chat', { skip }, async () => {
+  const bot = await botOn([{ calls: [{ name: 'Shell', args: { command: "'a,b' | Set-Content totals.csv" } }] }, { text: 'Done.' }]);
+  const box = bot.store.boxDir(bot.agent.id);
+  made.push(box);
+  try {
+    writeFileSync(join(box, 'old.csv'), 'x');
+    await bot.say('Write the totals.');
+    assert.deepEqual(bot.store.transcript(bot.agent.id).flatMap((m) => m.toolCalls ?? []).map((c) => c.files), [['totals.csv']]);
+  } finally {
+    bot.close();
+  }
 });

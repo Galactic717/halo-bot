@@ -31,6 +31,12 @@ function files(box: string): { path: string; name: string; at: number }[] {
 /** The box as it is now, to be held against the box as it is later: anything written, renamed or gone shows. */
 export const boxState = (box: string): string => files(box).map((f) => `${f.path}|${f.at}`).join('\n');
 
+/** Files that are new or were written since, by their path in the box. */
+export function writtenSince(box: string, before: string): string[] {
+  const known = new Set(before.split('\n'));
+  return files(box).filter((f) => !known.has(`${f.path}|${f.at}`)).map((f) => relative(box, f.path).replaceAll('\\', '/'));
+}
+
 /** Files that were there and are not any more, the moved ones aside: those are there under another name. */
 export function whatIsGone(box: string, before: string): string[] {
   const was = before.split('\n').filter(Boolean).map((line) => ({ path: line.slice(0, line.lastIndexOf('|')), at: line.slice(line.lastIndexOf('|') + 1) }));

@@ -9,7 +9,7 @@ import { canSee, estimateTokens, fitHistory, helperOf, repairHistory } from './c
 import { asksForWork, isAllWell, isEcho, isNothingNew, isPromise, isRemark } from './delivery.ts';
 import { fenceContent, fenceToolResult } from './fence.ts';
 import { isSummary, textTokens } from './history.ts';
-import { boxState, neverOpened, whatIsGone, whatIsNew } from './leftovers.ts';
+import { boxState, neverOpened, whatIsGone, whatIsNew, writtenSince } from './leftovers.ts';
 import { log } from './log.ts';
 import { McpManager } from './mcp.ts';
 import { EXCHANGES_AT_ONCE, extractMemories, MemoryStore } from './memory.ts';
@@ -1167,7 +1167,11 @@ export class Runner implements RunnerPort {
       attach({ status: 'denied', endedAt: Date.now(), error: gate.error });
       return { output: gate.output };
     }
+    const box = this.store.boxDir(turn.agent.id);
+    const before = call.name === 'Shell' ? boxState(box) : undefined;
     const result = await this.perform(this.turnContext(turn), call.name, call.args);
+    const wrote = before === undefined ? [] : writtenSince(box, before);
+    if (wrote.length) record.files = wrote.slice(0, 20);
     return end(result.isError ? 'error' : 'done', result);
   }
 

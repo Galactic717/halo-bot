@@ -90,7 +90,8 @@ export const fileUrl = (path: string) => `file://${encodeURI(path.replace(/\\/g,
 /** Files of its own box this message's work wrote, for opening straight from the chat. */
 function filesMade(message: Message): string[] {
   const paths = (message.toolCalls ?? []).flatMap((call) =>
-    call.status === 'done' && (call.name === 'Write' || call.name === 'Edit') && typeof call.args.path === 'string' && !/^([a-z]:|[\\/])/i.test(call.args.path) ? [call.args.path.replace(/\\/g, '/').replace(/^\.\//, '')] : [],
+    call.files ??
+    (call.status === 'done' && (call.name === 'Write' || call.name === 'Edit') && typeof call.args.path === 'string' && !/^([a-z]:|[\\/])/i.test(call.args.path) ? [call.args.path.replace(/\\/g, '/').replace(/^\.\//, '')] : []),
   );
   return [...new Set(paths)];
 }
