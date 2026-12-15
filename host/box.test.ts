@@ -145,16 +145,13 @@ test('a box has no network unless the bot is given it', { skip, timeout: 60_000 
 });
 
 test("a deleted bot's container goes with it", { skip }, () => {
-  const packages = join(process.env.LOCALAPPDATA ?? '', 'Packages');
-  // Windows lower-cases the profile folder's name.
-  const containers = () => new Set(readdirSync(packages).filter((name) => name.toLowerCase().startsWith('halo.box.')));
-  const before = containers();
   const box = newBox();
-  inBox(box, 'Write-Output ready');
-  const created = [...containers()].filter((name) => !before.has(name));
-  assert.equal(created.length, 1, 'using a box creates exactly one container profile');
+  // Asked of the box itself: counting the containers of the whole machine also counts the neighbours'.
+  const own = inBox(box, '$env:LOCALAPPDATA').replace(/\\AC$/, '');
+  assert.match(own, /\\Packages\\halo\.box\.[0-9a-f]+$/i);
+  assert.equal(existsSync(own), true);
   forgetBox(box);
-  assert.equal(containers().has(created[0]!), false);
+  assert.equal(existsSync(own), false);
 });
 
 /** A box nested the way the app nests one, under folders the container may not look at. */
