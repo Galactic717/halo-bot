@@ -352,9 +352,10 @@ export function dangerFinding(command: string): string | null {
 /** Signs that a command run "inside the box" is actually reaching onto the user's machine. */
 const OUTSIDE_BOX = [
   /\b[a-z]:[\\/]/i,
-  /\\\\[^\\\s]/,
-  /\$env:(USERPROFILE|APPDATA|LOCALAPPDATA|HOMEDRIVE|HOMEPATH|TEMP|TMP|ProgramFiles|ProgramData|SystemRoot|windir|OneDrive)\b/i,
-  /%(USERPROFILE|APPDATA|LOCALAPPDATA|HOMEPATH|TEMP|TMP|ProgramFiles|ProgramData|SystemRoot|windir|OneDrive)%/i,
+  // A server and a share. Two backslashes alone are how a pattern spells one: `-split '\\'`.
+  /\\\\(?:[?.]|[\w.$-]+)\\[\w$]/,
+  /\$env:(USERPROFILE|APPDATA|LOCALAPPDATA|HOMEDRIVE|HOMEPATH|ProgramFiles|ProgramData|SystemRoot|windir|OneDrive)\b/i,
+  /%(USERPROFILE|APPDATA|LOCALAPPDATA|HOMEPATH|ProgramFiles|ProgramData|SystemRoot|windir|OneDrive)%/i,
   /(^|[\s;|(])\.\.[\\/]/,
   /(^|[\s;|(])(cd|Set-Location|Push-Location|pushd)\s+["']?[\\/~]/i,
 ];

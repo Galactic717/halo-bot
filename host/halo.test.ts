@@ -260,6 +260,9 @@ test('a box command that reaches out of the box is treated as touching the machi
   assert.equal(reachesOutsideBox('Get-Content C:\\Users\\me\\taxes.xlsx', box), true);
   assert.equal(reachesOutsideBox('Get-ChildItem $env:USERPROFILE', box), true);
   assert.equal(reachesOutsideBox('cd ..\\..\\secrets; dir', box), true);
+  assert.equal(reachesOutsideBox('Get-Content \\\\nas\\family\\taxes.xlsx', box), true);
+  // Two backslashes in a pattern are one, and TEMP in a box is the box's own.
+  assert.equal(reachesOutsideBox("$_.Path -split '\\\\'; $_ -split '[\\\\/|]img_'; Set-Content $env:TEMP\\x.txt 1", box), false);
 
   const escaping = summarize('Shell', { command: 'Get-Content C:\\Users\\me\\taxes.xlsx' }, box);
   assert.equal(escaping.outsideBox, true);
