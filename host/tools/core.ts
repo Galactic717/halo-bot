@@ -1,9 +1,8 @@
 // What every tool module shares: the context a tool runs in, and the helpers that confine it.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { boxHelper, confinementProblem } from '../box.ts';
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, normalize, resolve } from 'node:path';
-import { isInside } from '../policy.ts';
+import { pathInBox } from '../boxfile.ts';
+import { closeSync, existsSync, mkdirSync, openSync, readSync } from 'node:fs';
 import type { Store } from '../store.ts';
 import type { Agent, ApprovalRequest, HaloEvent, Message, SystemEvent } from '../types.ts';
 import type { ToolSchema } from '../provider.ts';
@@ -91,37 +90,11 @@ export function clip(text: string): string {
   return `${text.slice(0, MAX_OUTPUT)}\n... [${text.length - MAX_OUTPUT} more characters truncated]`;
 }
 
-/** Nearest ancestor that is there at all, so a path being created can still be resolved for real. */
-export function nearestExisting(p: string): string {
-  let cur = p;
-  // lstat, not exists: a link whose target is missing does not "exist", yet writing through it lands there.
-  for (let i = 0; i < 64 && !lstatSync(cur, { throwIfNoEntry: false }); i++) {
-    const parent = dirname(cur);
-    if (parent === cur) break;
-    cur = parent;
-  }
-  return cur;
-}
+/** The folder this bot works in. */
+export const boxOf = (ctx: ToolContext): string => ctx.store.boxDir(ctx.agentId);
 
 /** Confines a path to the agent's box; throws when the model tries to escape it. */
-export function boxPath(ctx: ToolContext, p: string): string {
-  const box = ctx.store.boxDir(ctx.agentId);
-  mkdirSync(box, { recursive: true });
-  const full = isAbsolute(p) ? normalize(p) : resolve(box, p);
-  const outside = () =>
-    new Error(`Path is outside your box: ${p}. Use ExternalRead/ExternalShell for the user's machine, or CopyToBox first.`);
-  if (!isInside(box, full)) throw outside();
-  // A junction or symlink planted inside the box would otherwise be a way straight out of it.
-  let real: string;
-  try {
-    real = realpathSync(nearestExisting(full));
-  } catch {
-    // A link that leads nowhere now can lead out of the box by the time something is written through it.
-    throw outside();
-  }
-  if (!isInside(realpathSync(box), real)) throw outside();
-  return full;
-}
+export const boxPath = (ctx: ToolContext, p: string): string => pathInBox(boxOf(ctx), p);
 
 /**
  * The environment a command sees.
@@ -277,14 +250,14 @@ export function htmlToText(html: string): string {
 export const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg']);
 
 /** Text, an image the model can look at, or bytes that would only pollute the context. */
-export function fileKind(path: string): 'text' | 'image' | 'binary' {
+export function fileKind(path: string, /** The file itself, when it is open already. */ open?: number): 'text' | 'image' | 'binary' {
   const ext = path.slice(path.lastIndexOf('.')).toLowerCase();
   if (IMAGE_EXTENSIONS.has(ext)) return 'image';
   try {
     const head = Buffer.alloc(4096);
-    const file = openSync(path, 'r');
+    const file = open ?? openSync(path, 'r');
     const read = readSync(file, head, 0, head.length, 0);
-    closeSync(file);
+    if (open === undefined) closeSync(file);
     if (head.subarray(0, read).includes(0)) return 'binary';
   } catch {
     return 'binary';

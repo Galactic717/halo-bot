@@ -1,8 +1,8 @@
 // Search, fetch, the bot's own browser, images.
-import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { putInBox } from '../boxfile.ts';
 // Type-only on the way back (scheduler imports Runner as a type), so this is not a runtime cycle.
-import { str, clip, htmlToText, type Tool } from './core.ts';
+import { boxOf, str, clip, htmlToText, type Tool } from './core.ts';
 import { decodePage, fetchPage, isPrivateHost, webUrl } from '../net.ts';
 
 const USER_AGENT = 'Mozilla/5.0 (compatible; HaloBot/0.2; +https://github.com/Galactic717/halo-bot)';
@@ -180,21 +180,20 @@ export const WEB_TOOLS: Tool[] = [
       if (!res.ok) return { output: `Image generation failed: ${res.status} ${await res.text().catch(() => '')}`.slice(0, 300), isError: true };
       const json = (await res.json()) as { data?: { b64_json?: string; url?: string }[] };
       const first = json.data?.[0];
-      const dir = join(ctx.store.boxDir(ctx.agentId), 'images');
-      mkdirSync(dir, { recursive: true });
-      const file = join(dir, `image-${Date.now()}.png`);
+      let bytes: Buffer;
       if (first?.b64_json) {
-        writeFileSync(file, Buffer.from(first.b64_json, 'base64'));
+        bytes = Buffer.from(first.b64_json, 'base64');
       } else if (first?.url) {
         const at = webUrl(first.url);
         if (!at) return { output: 'The image endpoint returned an address that is not on the web.', isError: true };
         // The server the user set up may be local and hand back a local address; nobody else may.
         const picture = await fetchPage(at, { signal: ctx.signal, allowPrivate: at.hostname === URL.parse(base)?.hostname, userAgent: USER_AGENT });
         if (picture.status >= 400) return { output: `The picture was made, but its address answered ${picture.status}.`, isError: true };
-        writeFileSync(file, picture.body);
+        bytes = picture.body;
       } else {
         return { output: 'The image endpoint returned nothing usable.', isError: true };
       }
+      const file = await putInBox(boxOf(ctx), join('images', `image-${Date.now()}.png`), bytes);
       return { output: `Image saved to ${file}. Attach it with SendMessage images: ["${file}"]`, imagePath: file };
     },
   },

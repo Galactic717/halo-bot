@@ -179,7 +179,7 @@ export class Workers {
         history = (await fitHistory(provider, history, { fixedTokens, signal })).messages;
         const startedAt = Date.now();
         const sees = history.some((m) => m.images?.length) && (await canSee(provider));
-        const result = await chat(provider, [system, ...repairHistory(history).map((m) => withPictures(m, sees))], last ? [] : tools, () => {}, signal);
+        const result = await chat(provider, [system, ...(await Promise.all(repairHistory(history).map((m) => withPictures(m, sees, store.boxDir(agentId)))))], last ? [] : tools, () => {}, signal);
         this.host.usage({
           agentId,
           model: result.model ?? provider.model,

@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { app, BaseWindow, WebContentsView, session, type Rectangle } from 'electron';
-import { existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
-import { basename, extname, join, resolve, sep } from 'node:path';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { basename, extname, join } from 'node:path';
+import { copyIntoBox, copyOutOfBox, putInBox } from '../host/boxfile';
 import type { ComputerPort } from '../host/tools';
 import { describeTrace, drainRecorder, injectRecorder, parseRecordedLine, type TeachEvent } from './teach';
 import type { ControlState, HaloEvent } from '../host/types';
@@ -225,6 +226,8 @@ export class Computer implements ComputerPort {
     view.webContents.on('did-navigate-in-page', pageChanged);
     view.webContents.on('page-title-updated', report);
     const screen: Screen = { view, attached: true, lastUsed: Date.now(), downloads: [] };
+    // Left over from a page that is gone.
+    rmSync(this.halfway(agentId), { recursive: true, force: true });
     this.wireDownloads(agentId, view.webContents.session);
     this.place(view, false);
     view.setBounds(OFFSCREEN);
@@ -742,10 +745,14 @@ export class Computer implements ComputerPort {
 
   /** Gives a file from the bot's box to a page. Nothing outside the box: that would be a way to send any file out. */
   private async upload(agentId: string, contents: Electron.WebContents, target: Target, path: string): Promise<string> {
-    const named = resolve(this.boxDirFor(agentId), path);
-    // Where it really is: a link in the box may lead to any file on the computer.
-    const file = existsSync(named) ? realpathSync.native(named) : '';
-    if (!file.startsWith(realpathSync.native(this.boxDirFor(agentId)) + sep) || !statSync(file).isFile()) return `There is no file ${path || '(no path given)'} in your box. Copy it there first.`;
+    // A copy out of the bot's reach. The page opens the file when it pleases, by its path, and a path in
+    // the box may lead to any file on the computer by then.
+    const file = join(this.halfway(agentId), randomUUID(), basename(path));
+    try {
+      await copyOutOfBox(this.boxDirFor(agentId), path, file);
+    } catch {
+      return `There is no file ${path || '(no path given)'} in your box. Copy it there first.`;
+    }
     await inPage(contents, markForUpload, target, true);
     try {
       const { root } = (await this.send(contents, 'DOM.getDocument', { depth: 0 })) as { root: { nodeId: number } };
@@ -768,17 +775,28 @@ export class Computer implements ComputerPort {
     if (this.downloadsWired.has(agentId)) return;
     this.downloadsWired.add(agentId);
     browserSession.on('will-download', (_event, item) => {
-      const dir = join(this.boxDirFor(agentId), 'downloads');
-      mkdirSync(dir, { recursive: true });
       const name = basename(item.getFilename()).replace(/[<>:"/\\|?*\p{Cc}]/gu, '_').replace(/^[._]+/, '') || 'file';
-      let path = join(dir, name);
-      for (let n = 2; existsSync(path); n++) path = join(dir, `${basename(name, extname(name))} (${n})${extname(name)}`);
-      item.setSavePath(path);
+      // Chromium writes where it is told and follows any link on the way, so it is not told about the box.
+      const arriving = join(this.halfway(agentId), randomUUID());
+      mkdirSync(this.halfway(agentId), { recursive: true });
+      item.setSavePath(arriving);
       item.once('done', (_done, state) => {
         const size = Math.max(1, Math.round(item.getReceivedBytes() / 1024));
-        this.screens.get(agentId)?.downloads.push(state === 'completed' ? `downloads/${basename(path)} (${size} KB)` : `${name} did not download (${state})`);
+        const tell = (what: string) => void this.screens.get(agentId)?.downloads.push(what);
+        if (state !== 'completed') return tell(`${name} did not download (${state})`);
+        const box = this.boxDirFor(agentId);
+        let path = join('downloads', name);
+        for (let n = 2; existsSync(join(box, path)); n++) path = join('downloads', `${basename(name, extname(name))} (${n})${extname(name)}`);
+        void copyIntoBox(box, arriving, path)
+          .then(() => tell(`downloads/${basename(path)} (${size} KB)`), (error: Error) => tell(`${name} could not be put in your box: ${error.message}`))
+          .finally(() => rmSync(arriving, { force: true }));
       });
     });
+  }
+
+  /** Beside the box: files on their way between it and a page, where no command of the bot's gets to them. */
+  private halfway(agentId: string): string {
+    return join(this.boxDirFor(agentId), '..', 'halfway');
   }
 
   private newDownloads(agentId: string): string {
@@ -832,12 +850,8 @@ export class Computer implements ComputerPort {
   }
 
   async screenshot(agentId: string): Promise<string> {
-    const dir = join(this.boxDirFor(agentId), 'screenshots');
-    mkdirSync(dir, { recursive: true });
-    const file = join(dir, `screen-${Date.now()}.png`);
     const { data } = (await this.send(this.screen(agentId).view.webContents, 'Page.captureScreenshot', { format: 'png' })) as { data: string };
-    writeFileSync(file, Buffer.from(data, 'base64'));
-    return file;
+    return putInBox(this.boxDirFor(agentId), join('screenshots', `screen-${Date.now()}.png`), Buffer.from(data, 'base64'));
   }
 
   /** Boots the screen on first ask, so the details pane shows a live picture instead of a blank box. */

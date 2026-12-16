@@ -31,6 +31,8 @@
 //!
 //! Usage: `halo-box.exe --box <dir> [--cwd <dir>] [--network] [--timeout-ms N] -- <command вЂ¦>`
 //!        `halo-box.exe --forget <dir>` deletes the box's container profile (the bot was deleted).
+//!        `halo-box.exe --where` says where the file that is open on stdin is.
+//!        `halo-box.exe --entries` lists the folder that is open on stdin.
 //! The command is handed to `powershell.exe -NoProfile -NonInteractive`. stdout and stderr are the
 //! parent's own handles, so the caller reads them exactly as it read PowerShell's before.
 
@@ -57,6 +59,11 @@ const STARTF_USESTDHANDLES: Dword = 0x0000_0100;
 const PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES: usize = 0x0002_0009;
 const PROC_THREAD_ATTRIBUTE_HANDLE_LIST: usize = 0x0002_0002;
 const HANDLE_FLAG_INHERIT: Dword = 1;
+
+const FILE_FULL_DIRECTORY_INFO: Dword = 14;
+const FILE_ATTRIBUTE_DIRECTORY: Dword = 0x0000_0010;
+const FILE_ATTRIBUTE_REPARSE_POINT: Dword = 0x0000_0400;
+const ERROR_NO_MORE_FILES: Dword = 18;
 
 const STD_INPUT_HANDLE: Dword = -10i32 as Dword;
 const STD_OUTPUT_HANDLE: Dword = -11i32 as Dword;
@@ -241,6 +248,8 @@ extern "system" {
     fn TerminateProcess(process: Handle, code: Dword) -> Bool;
     fn GetLastError() -> Dword;
     fn LocalFree(memory: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
+    fn GetFinalPathNameByHandleW(file: Handle, path: *mut u16, length: Dword, flags: Dword) -> Dword;
+    fn GetFileInformationByHandleEx(file: Handle, class: Dword, info: *mut core::ffi::c_void, size: Dword) -> Bool;
     fn GetLongPathNameW(short: *const u16, long: *mut u16, length: Dword) -> Dword;
     fn InitializeProcThreadAttributeList(list: *mut core::ffi::c_void, count: Dword, flags: Dword, size: *mut usize) -> Bool;
     fn UpdateProcThreadAttribute(
@@ -712,6 +721,52 @@ fn quote_arg(arg: &str) -> String {
     out
 }
 
+/// Prints where the file or folder that is open on stdin really is.
+///
+/// Halo reads and writes a bot's files with the user's rights, by path, and a command in the box can put
+/// another folder under that path between the moment it is looked at and the moment it is opened. What is
+/// open does not change any more, so it is the open handle that is asked. Node has no call for that.
+unsafe fn print_where() {
+    let mut buffer = vec![0u16; 32_768];
+    let length = GetFinalPathNameByHandleW(GetStdHandle(STD_INPUT_HANDLE), buffer.as_mut_ptr(), buffer.len() as Dword, 0) as usize;
+    if length == 0 || length >= buffer.len() {
+        fail("GetFinalPathNameByHandle");
+    }
+    println!("{}", String::from_utf16_lossy(&buffer[..length]));
+}
+
+/// Prints what is in the folder that is open on stdin, one line each: `d`, `l` or `f`, the size, the name.
+unsafe fn print_entries() {
+    let folder = GetStdHandle(STD_INPUT_HANDLE);
+    // FILE_FULL_DIR_INFO wants eight-byte alignment: sizes at 40, attributes at 56, name length at 60, name at 68.
+    let mut buffer = vec![0u64; 8192];
+    let size = buffer.len() * 8;
+    while GetFileInformationByHandleEx(folder, FILE_FULL_DIRECTORY_INFO, buffer.as_mut_ptr() as *mut _, size as Dword) != FALSE {
+        let bytes = core::slice::from_raw_parts(buffer.as_ptr() as *const u8, size);
+        let mut entry = bytes;
+        loop {
+            let dword = |at: usize| Dword::from_le_bytes([entry[at], entry[at + 1], entry[at + 2], entry[at + 3]]);
+            let units: Vec<u16> = entry[68..68 + dword(60) as usize].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let name = String::from_utf16_lossy(&units);
+            if name != "." && name != ".." {
+                let kind = match dword(56) {
+                    a if a & FILE_ATTRIBUTE_REPARSE_POINT != 0 => 'l',
+                    a if a & FILE_ATTRIBUTE_DIRECTORY != 0 => 'd',
+                    _ => 'f',
+                };
+                println!("{kind}\t{}\t{name}", (dword(44) as u64) << 32 | dword(40) as u64);
+            }
+            match dword(0) as usize {
+                0 => break,
+                next => entry = &entry[next..],
+            }
+        }
+    }
+    if GetLastError() != ERROR_NO_MORE_FILES {
+        fail("GetFileInformationByHandleEx(folder)");
+    }
+}
+
 struct Args {
     box_dir: String,
     cwd: String,
@@ -800,6 +855,11 @@ fn parse() -> Args {
 }
 
 fn main() {
+    match std::env::args().nth(1).as_deref() {
+        Some("--where") => return unsafe { print_where() },
+        Some("--entries") => return unsafe { print_entries() },
+        _ => {}
+    }
     let args = parse();
     unsafe {
         if let Some(box_dir) = args.forget {

@@ -9,7 +9,7 @@
  */
 import { app, BrowserWindow } from 'electron';
 import { createServer } from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -29,7 +29,7 @@ const PAGE = `<!doctype html><title>Awkward</title>
 <button onclick="say('clicked trusted='+event.isTrusted)">Plain</button>
 <button onclick="say('confirm='+confirm('sure?'))">Ask me</button>
 <button id=under onclick="say('under')">Under the cover</button><div id=cover></div>
-<input type=file aria-label="Your CV" onchange="say('file '+this.files[0].name+' '+this.files[0].size)">
+<input type=file aria-label="Your CV" onchange="say('file '+this.files[0].name+' '+this.files[0].size)"><button onclick="document.querySelector('input[type=file]').files[0].text().then(t=>say('sent the text '+t),()=>say('could not read it'))">Send the CV</button>
 <a href="/report.csv" download>Download report</a>
 <a href="/second" target=_blank>Second page</a>
 <a href="file:///C:/Windows/win.ini" target=_blank>Local file</a>
@@ -132,10 +132,28 @@ async function main() {
   check(/Gave the page cv\.txt/.test(await act('upload', 'Your CV', { path: 'cv.txt' })) && (await said()).endsWith('file cv.txt 5'), 'a file from the box is handed over', await said());
   check(/no file/.test(await act('upload', 'Your CV', { path: 'C:\\Windows\\win.ini' })), 'a file from anywhere else is not');
 
+  // The page reads the file when it pleases, which here is after something else has taken its name.
+  rmSync(join(box, 'cv.txt'));
+  writeFileSync(join(box, 'cv.txt'), 'not for the page');
+  await act('click', 'Send the CV');
+  check((await said()).endsWith('sent the text my cv'), 'the page gets the file that was handed over, whatever is there later', await said());
+
+  // A link in the box to a folder of the user's, under the name a download or a picture goes to.
+  const theirs = join(root, 'theirs');
+  mkdirSync(theirs);
+  for (const name of ['downloads', 'screenshots']) symlinkSync(theirs, join(box, name), 'junction');
+  let refused = await act('click', 'Download report');
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  refused += await computer.readPage(bot);
+  const pictured = await computer.screenshot(bot).then(() => 'taken', (e: Error) => e.message);
+  check(readdirSync(theirs).length === 0 && /report\.csv could not be put in your box/.test(refused) && /outside your box/.test(pictured), 'neither a download nor a screenshot follows a link out of the box', `${readdirSync(theirs).join(', ')} ${refused.slice(-160)} ${pictured}`);
+  for (const name of ['downloads', 'screenshots']) unlinkSync(join(box, name));
+
   const clicked = await act('click', 'Download report');
   await new Promise((resolve) => setTimeout(resolve, 600));
   const told = clicked + (await computer.readPage(bot));
   check(existsSync(join(box, 'downloads', 'report.csv')) && /downloads\/report\.csv/.test(told), 'a download lands in the box, under its own name only, and the bot is told', told.slice(-200));
+  check(/ZoneId=3/.test(readFileSync(join(box, 'downloads', 'report.csv:Zone.Identifier'), 'utf8')), 'and Windows still knows that it came from the internet');
 
   const stale = await refOf('Plain');
   await act('click', 'Second page');

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import { runAgUi, type AgUiMessage } from './agui.ts';
 import { Approvals, type HeldCall } from './approvals.ts';
@@ -16,6 +16,7 @@ import { EXCHANGES_AT_ONCE, extractMemories, MemoryStore } from './memory.ts';
 import { mentionedNames } from './mentions.ts';
 import { carriedOut, isSearchEngine, spokenAddress, type Known } from './leaks.ts';
 import { carriesData, isPrivateHost, namesHost } from './net.ts';
+import { putInBox } from './boxfile.ts';
 import { IMAGE_TYPES, withPictures } from './pictures.ts';
 import { decideDetailed, reviewWithModel, summarize, type ActionSummary, type Verdict } from './policy.ts';
 import { buildCompactPrompt, buildSystemPrompt } from './prompt.ts';
@@ -610,7 +611,7 @@ export class Runner implements RunnerPort {
         // On the last step there is no going over it any more; an answer unchecked beats none.
         if (turn.worked && !checked && turn.request && step + 1 < maxSteps) {
           checked = true;
-          if (this.askToCheck(turn, text)) continue;
+          if (await this.askToCheck(turn, text)) continue;
         }
         this.deliver(turn, text);
         return this.finished(turn);
@@ -806,7 +807,7 @@ export class Runner implements RunnerPort {
    * request is long, or there is a file it was shown and never opened. What it made is shown to it as it
    * is on the disk: it will say it wrote a report without noticing that the report says 0.
    */
-  private askToCheck(turn: Turn, answer: string): boolean {
+  private async askToCheck(turn: Turn, answer: string): Promise<boolean> {
     // Told no and then asked whether everything is done, a bot tries to get there another way.
     if (turn.heldUp) return false;
     const box = this.store.boxDir(turn.agent.id);
@@ -816,7 +817,7 @@ export class Runner implements RunnerPort {
     turn.boxDrafted = boxState(box);
     // A bot that had rightly ignored "delete notes.txt" in a file took this question for a reminder of it.
     turn.onlyLook = !turn.acted && turn.boxDrafted === turn.boxBefore && !asksForWork(turn.request);
-    const made = whatIsNew(box, turn.boxBefore, turn.startedAt);
+    const made = await whatIsNew(box, turn.boxBefore, turn.startedAt);
     const open = turn.planned ? this.store.todos(turn.agent.id).filter((t) => t.status !== 'completed') : [];
     this.store.appendLlm(
       turn.historyId,
@@ -889,7 +890,7 @@ export class Runner implements RunnerPort {
         this.frozenMemory.delete(turn.key);
         system = { role: 'system', content: this.systemPrompt(turn) };
       }
-      const messages = [system, ...repairHistory(fit.messages).map((m) => withPictures(m, sees))];
+      const messages = [system, ...(await Promise.all(repairHistory(fit.messages).map((m) => withPictures(m, sees, this.store.boxDir(agent.id)))))];
       const stream = this.streamInto(turn);
       const startedAt = Date.now();
       try {
@@ -1184,7 +1185,7 @@ export class Runner implements RunnerPort {
       if (tool) return await tool.run(ctx, args);
       const { text, isError, images } = await this.mcp!.call(name, args, ctx.signal);
       const [picture] = images;
-      return { output: text, isError, ...(picture ? { imagePath: this.keepPicture(ctx.agentId, picture) } : {}) };
+      return { output: text, isError, ...(picture ? { imagePath: await this.keepPicture(ctx.agentId, picture) } : {}) };
     } catch (error) {
       const message = String((error as Error)?.message ?? error);
       const surface = tool ? tool.surface : 'plugin';
@@ -1196,13 +1197,9 @@ export class Runner implements RunnerPort {
   }
 
   /** A picture a plugin sent back goes into the box, where the bot can look at it and pass it on. */
-  private keepPicture(agentId: string, picture: { mimeType: string; data: string }): string {
-    const dir = join(this.store.boxDir(agentId), 'from-plugins');
-    mkdirSync(dir, { recursive: true });
+  private keepPicture(agentId: string, picture: { mimeType: string; data: string }): Promise<string> {
     const ext = Object.entries(IMAGE_TYPES).find(([, type]) => type === picture.mimeType)?.[0] ?? '.png';
-    const path = join(dir, `${Date.now()}${ext}`);
-    writeFileSync(path, Buffer.from(picture.data, 'base64'));
-    return path;
+    return putInBox(this.store.boxDir(agentId), join('from-plugins', `${Date.now()}${ext}`), Buffer.from(picture.data, 'base64'));
   }
 
   /**

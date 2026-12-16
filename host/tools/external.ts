@@ -1,9 +1,10 @@
 // The user's machine, always behind the approval gate.
-import { existsSync, mkdirSync, readFileSync, copyFileSync } from 'node:fs';
-import { dirname, normalize, relative, basename } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { normalize, relative, basename } from 'node:path';
+import { copyIntoBox, copyOutOfBox } from '../boxfile.ts';
 import { fromTilde } from '../policy.ts';
 // Type-only on the way back (scheduler imports Runner as a type), so this is not a runtime cycle.
-import { str, num, clip, boxPath, fileKind, runShell, type Tool } from './core.ts';
+import { str, num, clip, boxOf, boxPath, fileKind, runShell, type Tool } from './core.ts';
 
 export const EXTERNAL_TOOLS: Tool[] = [
   {
@@ -59,9 +60,8 @@ export const EXTERNAL_TOOLS: Tool[] = [
       const src = normalize(fromTilde(str(args.source)));
       if (!existsSync(src)) return { output: `No such file: ${src}`, isError: true };
       const dst = boxPath(ctx, str(args.destination) || basename(src));
-      mkdirSync(dirname(dst), { recursive: true });
-      copyFileSync(src, dst);
-      return { output: `Copied to ${relative(ctx.store.boxDir(ctx.agentId), dst)}` };
+      await copyIntoBox(boxOf(ctx), src, dst);
+      return { output: `Copied to ${relative(boxOf(ctx), dst)}` };
     },
   },
 
@@ -76,8 +76,7 @@ export const EXTERNAL_TOOLS: Tool[] = [
       const src = boxPath(ctx, str(args.box_path));
       if (!existsSync(src)) return { output: 'No such file in your box.', isError: true };
       const dst = normalize(fromTilde(str(args.destination)));
-      mkdirSync(dirname(dst), { recursive: true });
-      copyFileSync(src, dst);
+      await copyOutOfBox(boxOf(ctx), src, dst);
       return { output: `Copied to ${dst}` };
     },
   },
