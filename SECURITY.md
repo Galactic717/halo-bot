@@ -25,14 +25,14 @@ The boundaries this project claims, which are the ones worth attacking:
 
 | Claim | Where it lives |
 |---|---|
-| The hardline floor refuses whatever the settings say | `host/policy.ts` `HARDLINE`, `core/Policy.kt` |
-| A bot's shell cannot write outside its box, or read or write another bot's box (Windows) | `native/halo-box`, `host/box.ts`; tests in `host/box.test.ts` |
-| A bot's shell cannot read the user's files, and has no network unless that bot is given it (Windows) | the same AppContainer; `host/box.test.ts` |
+| The hardline floor refuses whatever the settings say | `host/policy.ts` `HARDLINE` |
+| A bot's shell cannot write outside its box, or read or write another bot's box | `native/halo-box`, `host/box.ts`; tests in `host/box.test.ts` |
+| A bot's shell cannot read the user's files, and has no network unless that bot is given it | the same AppContainer; `host/box.test.ts` |
 | A box command that cannot be confined is refused, never run with the user's rights | `host/tools/core.ts` `runShell`, `host/box.ts` `confinementProblem` |
-| Anything from outside is fenced and cannot forge the marker | `host/fence.ts`, `core/Fence.kt` |
+| Anything from outside is fenced and cannot forge the marker | `host/fence.ts` |
 | Every gated action is recorded before it runs | `host/audit.ts`, `host/runner.ts` `gate` |
 | A row changed, removed, inserted or cut off the end of the trail afterwards is detected | `host/audit.ts` `verify` |
-| A `ref` resolves against the page Halo actually looked at | `electron/computer.ts`, `platform/Computer.kt` |
+| A `ref` resolves against the page Halo actually looked at | `electron/computer.ts` |
 | A bot cannot reach another bot's browser session | `electron/computer.ts` `partitionFor` |
 | Deny beats allow, and a broken rule refuses rather than opens | `host/policy.ts`, `host/expression.ts` |
 | Secrets, plugin sign-ins and the Telegram token are sealed before they reach disk and masked before they reach the trail | `host/store.ts`, `electron/main.ts` `tokenVault`, `host/audit.ts` |
@@ -73,7 +73,7 @@ The `master` branch. This is alpha software; there are no maintained release bra
   best reported as a failing test beside them.
 - The approval gate is one function, `Runner.gate`. Every path to a tool goes through it, including
   background workers. If you find a second path, that is a finding.
-- The Windows box is an AppContainer per bot plus a job object and a private desktop, built by
+- The box is an AppContainer per bot plus a job object and a private desktop, built by
   `native/halo-box`. Windows checks every access the shell makes twice — as the user and as that
   bot's container — and the container is granted its own box and nothing of the user's. Each claim
   in the table is a test in `host/box.test.ts` that runs the real helper against the kernel, and
@@ -108,7 +108,3 @@ Stated so nobody has to discover them:
 - **`UseTool` reaches every tool.** On the compact profile most tools are off the wire and one
   `UseTool` away. That hides schemas from a small model; it is not a permission boundary, and it is
   not meant to be one — the real tool is unwrapped and gated under its own name.
-- **Android is frozen at the 3 September runtime** and has none of the above.
-- **Android's box is the app's sandbox, shared by every bot.** It keeps bots out of the rest of the
-  phone, but one bot's shell can read another bot's box and Halo's own data, and it has the app's
-  network access. Per-bot isolation there is not built yet.

@@ -1,6 +1,6 @@
 # Contributing
 
-Keep changes focused. The desktop app is the product; `android/` is frozen (see [docs/ANDROID.md](docs/ANDROID.md)).
+Keep changes focused.
 
 ## Run it
 
@@ -14,26 +14,20 @@ You need Node 22.6+, a model server that speaks OpenAI-compatible chat completio
 and, for the box helper, Rust. Without Rust the app still builds and runs, with bots' commands switched
 off; the About page says so.
 
-The phone build needs Android Studio for the SDK and its bundled JDK:
-
-```bash
-cd android && ./gradlew :app:installDebug
-```
-
 ## Checks before you open a PR
 
 | Command | What it is for |
 |---|---|
-| `npm run typecheck` | `tsc` across the app and the shared runtime. Must be clean. |
+| `npm run typecheck` | `tsc` across the app, the runtime and the scripts. Must be clean. |
 | `npm test` | The pure pieces: the floor's patterns, the scheduler's arithmetic, the fence, the store's round trips. Node's own runner, no framework. |
 | `npm run verify` | The loop itself, driven end to end against a scripted model on loopback. This is the one that finds things. |
 | `npm run lint` | ESLint. Must be clean. |
 | `npm run verify:browser` | The bots' real browser against pages built to be awkward. |
 | `npm run package` | Only when you shipped a change — otherwise `release/*.exe` silently lags the source. |
 
-CI runs all but the last on every push: the desktop job on Windows, because the box helper, the
-integrity labelling and half the policy floor are Windows-specific and a green Linux run would be
-checking a different program.
+CI runs all but the last on every pull request and every push to `master`, on Windows, because the box
+helper, the integrity labelling and half the policy floor are Windows-specific and a green Linux run
+would be checking a different program.
 
 ## The rule that is not style
 
@@ -50,9 +44,8 @@ host/       agent runtime: store, provider, tools, policy, memory, skills, subag
             runner, scheduler, MCP, fence, compaction, expression, audit, personas, n8n
 src/        renderer: React
 native/     halo-box — a Rust helper that runs a box command in the bot's own AppContainer
-android/    core/ ports host/ · platform/ replaces electron/ · ui/ follows src/
 scripts/    build, icons, and verify.mts — the end-to-end harness
-docs/       reference teardowns, the Android notes, and a record of every pass over this code
+docs/       reference teardowns and a record of every pass over this code
 ```
 
 ## Adding a tool
