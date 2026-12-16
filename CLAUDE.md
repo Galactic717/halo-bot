@@ -26,8 +26,6 @@
 - `electron/` — main process, IPC, per-bot browser (`computer.ts`, `page.ts`), local models, phone, box files.
 - `src/` — React renderer. Conversations live in `conversations.ts`, outside React, so a streaming bot redraws one message.
 - `host/shelltext.ts` splits a PowerShell command; the gate, the floor and the review all read it through that.
-- `android/` — Kotlin port. **Frozen**: it does not have the small-model path or the provider work of
-  2026-09-27. Do not claim parity.
 - `scripts/verify.mts` — scripted-model end-to-end checks of the gate, fence, floor and a real job.
 - `scripts/browser.mjs` — the real browser against awkward pages.
 - `scripts/job.mts` + `evals/` — real jobs against a live model (llama.cpp or OpenRouter); `--tag hard` for the ones that still fail sometimes.

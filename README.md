@@ -227,7 +227,6 @@ host/       the runtime: turns, tools, policy, history, memory, scheduler, plugi
 src/        the window: React
 native/     halo-box, the Rust helper that runs a command in the bot's own AppContainer
 evals/      the live jobs
-android/    a Kotlin port, frozen in September and not the same product; see docs/ANDROID.md
 docs/       where the project stands, and the record of the work on it
 ```
 

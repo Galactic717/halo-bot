@@ -150,7 +150,7 @@ export interface ParsedServer {
   command?: string;
   args: string[];
   env: Record<string, string>;
-  /** Set for a remote server, which the desktop bridges and the phone speaks to directly. */
+  /** Set for a remote server. */
   url?: string;
   headers: Record<string, string>;
 }

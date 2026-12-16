@@ -13,4 +13,3 @@ Finish line: the top of [CLAUDE.md](CLAUDE.md). Where the project stands and why
 ## Known and left
 
 - `json-to-csv` and friends come out of PowerShell 5.1 with a mark at the start of the file; 5.1 cannot write without one
-- Android is frozen at September and says so

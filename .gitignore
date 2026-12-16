@@ -4,13 +4,6 @@ release/
 *.log
 docs/_grok_reference/
 
-# The phone build's outputs. `local.properties` names this machine's SDK path and is not portable.
-android/.gradle/
-android/build/
-android/app/build/
-android/local.properties
-android/.kotlin/
-
 # The box helper's build tree, and the binary `npm run build:native` stages from it. The binary is
 # built from source on every machine and in CI; a committed copy could not be checked against main.rs.
 native/halo-box/target/

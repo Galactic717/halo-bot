@@ -72,7 +72,7 @@ Order matters: an agent that can be hijacked must not get a phone line first.
 9. **Proactive, quietly.** A morning brief and check-ins that speak only when something moved.
 10. **Eyes and hands.** Real input events, frames and shadow DOM, uploads, coordinates from a screenshot.
 
-Not planned: payments, voice, a hosted relay, reviving the Android port as a separate runtime.
+Not planned: payments, voice, a hosted relay.
 
 ## How done is judged
 
