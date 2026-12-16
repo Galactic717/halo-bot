@@ -114,7 +114,7 @@ node scripts/job.mts --url http://127.0.0.1:8080/v1 --tag hard --repeat 4
 ## Requirements
 
 - **Windows 10 or 11.**
-- **Node.js 22.6 or newer** to build it. Node runs the TypeScript directly, so the tests have no compile step.
+- **Node.js 22.18 or newer in the 22 line, or 24 and up** to build it. Node runs the TypeScript directly, so the tests have no compile step.
 - **Rust** (stable, MSVC) for the box helper. Without it the app runs with bots' commands switched off.
 - **A model.** A `.bat` or `.cmd` that runs `llama-server` with `--jinja` and at least `-c 16384` is
   enough; Halo finds it. Ollama needs `OLLAMA_CONTEXT_LENGTH=16384`. Or a key for a hosted service.

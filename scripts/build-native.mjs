@@ -34,4 +34,9 @@ if (!existsSync(out)) giveUp('cargo reported success but produced no binary');
 // Copied next to the built main process so a packaged app and `npm start` find it the same way.
 mkdirSync(join(process.cwd(), 'build'), { recursive: true });
 copyFileSync(out, join(process.cwd(), 'build', 'halo-box.exe'));
+// Rust's standard library is inside the helper, and its licences ask to go where it goes. The compiler brings the list.
+const sysroot = spawnSync('rustc', ['--print', 'sysroot'], { cwd: crate, encoding: 'utf8' }).stdout?.trim() ?? '';
+const licences = join(sysroot, 'share', 'doc', 'rust', 'COPYRIGHT-library.html');
+if (existsSync(licences)) copyFileSync(licences, join(process.cwd(), 'build', 'rust-licenses.html'));
+else if (strict) giveUp(`the licences of Rust's library are not at ${licences}`);
 console.log('[native] halo-box.exe built and staged in build/');

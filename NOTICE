@@ -68,5 +68,6 @@ Hermes Agent — https://github.com/NousResearch/hermes-agent
   host/scheduler.ts (routine preflight, failure streak, continuity).
 
 --------------------------------------------------------------------------------
-Electron, React and the other runtime dependencies carry their own licences; see package.json and
-node_modules for those.
+Electron, Chromium, React, the other npm packages in the window and Rust's standard library carry their
+own licences. Installed, they lie beside this file: LICENSE.electron.txt, LICENSES.chromium.html,
+LICENSES.npm.md and LICENSES.rust.html.

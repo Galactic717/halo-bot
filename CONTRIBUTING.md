@@ -10,9 +10,13 @@ npm start          # build and launch
 npm run dev        # hot reload
 ```
 
-You need Node 22.6+, a model server that speaks OpenAI-compatible chat completions with tool calling,
+You need Node 22.18+ (or 24+), a model server that speaks OpenAI-compatible chat completions with tool calling,
 and, for the box helper, Rust. Without Rust the app still builds and runs, with bots' commands switched
 off; the About page says so.
+
+Run from source, Halo uses the same data folder as the installed app. The installed one encrypts its bots'
+cookies and Electron from npm cannot read them, so a run from source signs the bots out of every site they
+signed in to since. Keep a folder apart for it: `npx electron . --user-data-dir=<folder>`.
 
 ## Checks before you open a PR
 
@@ -23,9 +27,10 @@ off; the About page says so.
 | `npm run verify` | The loop itself, driven end to end against a scripted model on loopback. This is the one that finds things. |
 | `npm run lint` | ESLint. Must be clean. |
 | `npm run verify:browser` | The bots' real browser against pages built to be awkward. |
-| `npm run package` | Only when you shipped a change — otherwise `release/*.exe` silently lags the source. |
+| `npm run package` | Only when you shipped a change — otherwise `release/*.exe` silently lags the source. `-- --dir` stops before the installer. |
+| `npm run verify:package` | What `npm run package` made: what is in it, the licences beside it, the fuses, and that it does not start once tampered with. |
 
-CI runs all but the last on every pull request and every push to `master`, on Windows, because the box
+CI runs all of them on every pull request and every push to `master`, on Windows, because the box
 helper, the integrity labelling and half the policy floor are Windows-specific and a green Linux run
 would be checking a different program.
 
