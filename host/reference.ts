@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { pathInBox } from './boxfile.ts';
+import { pathInBox, putInBox } from './boxfile.ts';
 
 /**
  * Long reference material lives on disk in the bot's own box, not in the system prompt.
@@ -88,15 +88,13 @@ export const REFERENCE_DIR = 'reference';
  * on every turn, which is what keeps them in step with the running version instead of with whatever
  * version first created the box.
  */
-export function ensureReference(boxDir: string): void {
-  const dir = join(boxDir, REFERENCE_DIR);
+export async function ensureReference(boxDir: string): Promise<void> {
   for (const [name, body] of Object.entries(DOCS)) {
     try {
       // The bot can put a link of the user's under this name, and these would replace files of theirs.
-      const path = pathInBox(boxDir, join(dir, name));
+      const path = pathInBox(boxDir, join(REFERENCE_DIR, name));
       if (existsSync(path) && readFileSync(path, 'utf8') === body) continue;
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(path, body, 'utf8');
+      await putInBox(boxDir, path, Buffer.from(body));
     } catch {
       // A box we cannot write to is a real problem, but not one to fail a turn over: SelfCheck reports it.
     }

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
+import { constants, copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import { runAgUi, type AgUiMessage } from './agui.ts';
 import { Approvals, type HeldCall } from './approvals.ts';
@@ -417,7 +417,8 @@ export class Runner implements RunnerPort {
         const stem = basename(a.path, ext);
         let name = `${stem}${ext}`;
         for (let n = 2; existsSync(join(inbox, name)); n++) name = `${stem} (${n})${ext}`;
-        copyFileSync(a.path, join(inbox, name));
+        // Never over something: a bot can have put a link to a folder of the user's here a moment ago.
+        copyFileSync(a.path, join(inbox, name), constants.COPYFILE_EXCL);
         return [{ name, path: join(inbox, name) }];
       } catch (error) {
         log('warn', 'attachment.copy', { error: String(error) });
@@ -881,6 +882,8 @@ export class Runner implements RunnerPort {
     const provider = providerFor(this.store.getSettings().provider, agent);
     const tools = withoutTools ? [] : this.toolSchemas(this.compact(agent));
     const sees = await canSee(provider);
+    // Kept in step with the running version rather than with whatever version created the box.
+    await ensureReference(this.store.boxDir(agent.id));
 
     for (let refusals = 0; ; refusals++) {
       let system: ChatMessage = { role: 'system', content: this.systemPrompt(turn) };
@@ -995,8 +998,6 @@ export class Runner implements RunnerPort {
 
   private systemPrompt(turn: Turn): string {
     const { agent, channelId, key } = turn;
-    // Kept in step with the running version rather than with whatever version created the box.
-    ensureReference(this.store.boxDir(agent.id));
     // Frozen for the length of a conversation: what the bot learns in it is in it already, and a
     // prompt that changes after every reply is read again from the top after every reply.
     let memory = this.frozenMemory.get(key);
@@ -1485,15 +1486,18 @@ export class Runner implements RunnerPort {
     const settings = this.store.getSettings();
     const verdict = decideDetailed(settings, surface, action, this.store.getAgent(agentId), agentId);
     if (verdict.decision === 'allow') return true;
-    const dryRun = settings.policyMode === 'dry-run' && verdict.source !== 'hardline';
+    if (settings.policyMode === 'dry-run' && verdict.source !== 'hardline') {
+      this.record(agentId, tool, surface, action, 'allowed', verdict, { dryRun: true });
+      return true;
+    }
     // A script can try this in a loop, with another name each time, and the trail is not its to fill.
     let lately = this.turnedAway.get(agentId);
     if (!lately || Date.now() - lately.since > 60_000) this.turnedAway.set(agentId, (lately = { since: Date.now(), hosts: new Set() }));
     if (!lately.hosts.has(to.host) && lately.hosts.size < FOLLOWS_WRITTEN_DOWN) {
       lately.hosts.add(to.host);
-      this.record(agentId, tool, surface, action, dryRun ? 'allowed' : 'refused', verdict, dryRun ? { dryRun } : {});
+      this.record(agentId, tool, surface, action, 'refused', verdict);
     }
-    return dryRun;
+    return false;
   }
 
   /** A machine on the user's own network that they told the bot about. What goes there stays home. */

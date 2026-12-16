@@ -163,7 +163,7 @@ export class Computer implements ComputerPort {
       },
     });
     view.setBackgroundColor('#111111');
-    /** The address being loaded, before any redirect. */
+    /** The address being loaded, as far as its redirects have led. */
     let asked = '';
     /**
      * A page on the web sending the bot to the user's router or a local service is never a link it meant to
@@ -207,7 +207,9 @@ export class Computer implements ComputerPort {
     });
     // A redirect is how an address on the web becomes one at home after somebody has looked at it.
     view.webContents.on('will-redirect', (event) => {
-      if (event.isMainFrame && !mayLead(event.url, asked)) event.preventDefault();
+      if (!event.isMainFrame) return;
+      if (mayLead(event.url, asked)) asked = event.url;
+      else event.preventDefault();
     });
     view.webContents.on('did-start-navigation', (event) => {
       if (event.isMainFrame && !event.isSameDocument) asked = event.url;

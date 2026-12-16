@@ -65,6 +65,8 @@ async function main() {
     if (req.url === '/report.csv') return void res.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment; filename="../../report.csv"' }).end('a,b\n1,2\n');
     if (req.url?.startsWith('/hop')) return void res.writeHead(302, { location: `http://127.0.0.1:${port()}/router?hop` }).end();
     if (req.url === '/away') return void res.writeHead(302, { location: `http://other.example:${port()}/second` }).end();
+    if (req.url === '/out') return void res.writeHead(302, { location: `http://shop.example:${port()}/in` }).end();
+    if (req.url === '/in') return void res.writeHead(302, { location: `http://127.0.0.1:${port()}/router?bounced` }).end();
     if (req.url === '/gone') return void res.writeHead(404, { 'content-type': 'text/html' }).end('<title>Gone</title>');
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     if (req.url === '/frame') return void res.end('<button onclick="parent.say(\'frame\')">In the frame</button>');
@@ -208,6 +210,8 @@ async function main() {
   await new Promise((resolve) => setTimeout(resolve, 2000));
   check(atHome.length === 0, 'a page from the web gets to nothing on this network', atHome.join(', '));
   check((await computer.open(bot, `${base}/router?asked`)).title === 'Router', 'and the person still does');
+  await computer.navigate(bot, `${base}/out`).catch(() => {});
+  check(!atHome.some((url) => url.includes('bounced')), 'nor does one that was sent there from this network and sends the bot back', atHome.join(', '));
 
   // From a site the bot was let open to one it was not.
   const links = `http://shop.example:${port()}/links`;

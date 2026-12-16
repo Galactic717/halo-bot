@@ -1,8 +1,12 @@
 // Where a bot may go on the web without asking, and that everywhere else stops for the user and is written down.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import dns from 'node:dns/promises';
 import { writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { approvalScope } from './commands.ts';
 import { botOn } from './fixtures/scripted.ts';
 import { isSearchEngine } from './leaks.ts';
@@ -162,6 +166,49 @@ test('one address at home does not lead on to the next', async () => {
   }
 });
 
+test('a name on the web for a machine at home is no way there from another machine at home', async () => {
+  const real = dns.lookup;
+  (dns as { lookup: unknown }).lookup = async () => [{ address: '127.0.0.1', family: 4 }];
+  syncBuiltinESMExports();
+  const front = createServer((_req, res) => res.writeHead(302, { location: `http://inner.example:${(inner.address() as AddressInfo).port}/` }).end());
+  const inner = createServer((_req, res) => res.end('INNER'));
+  for (const server of [front, inner]) await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const bot = await botOn([{ text: 'ok' }], rules);
+  try {
+    bot.store.updateAgent(bot.agent.id, { allowedDomains: ['*'] });
+    const host = `127.0.0.1:${(front.address() as AddressInfo).port}`;
+    await bot.say(`Read ${host}.`);
+    await onTheWeb({}, async (asked) => {
+      assert.match(await bot.runner.runToolForTest(bot.agent.id, 'WebFetch', { url: `http://${host}/` }), /an address on the user's own network/);
+      assert.deepEqual(asked, []);
+    });
+  } finally {
+    bot.close();
+    for (const server of [front, inner]) server.close();
+    dns.lookup = real;
+    syncBuiltinESMExports();
+  }
+});
+
+test('"Never" to sending something somewhere holds for both tools, and at home for that one port', async () => {
+  const bot = await botOn([{ text: 'ok' }], { ...rules, answer: 'never' });
+  try {
+    const fetch = (url: string) => bot.runner.runToolForTest(bot.agent.id, 'WebFetch', { url });
+    await fetch(`https://track.example:8443/?d=${'a'.repeat(200)}`);
+    assert.equal(bot.approvals()[0]?.intent, 'send_out');
+    bot.store.updateAgent(bot.agent.id, { allowedDomains: ['*'] });
+    for (const url of ['https://track.example:8443/', 'https://www.track.example/']) {
+      assert.match(await bot.runner.runToolForTest(bot.agent.id, 'Browser', { action: 'navigate', url }), /forbids/, url);
+    }
+    await fetch('http://127.0.0.1/');
+    assert.match(await fetch('http://127.0.0.1/'), /forbids/);
+    await bot.say('Look at 127.0.0.1:1 for me.');
+    assert.doesNotMatch(await fetch('http://127.0.0.1:1/'), /forbids/, 'the one next door was not refused');
+  } finally {
+    bot.close();
+  }
+});
+
 test('a site that is being sent something is asked about as that, not as a new site', async () => {
   const bot = await botOn([{ calls: [{ name: 'Read', args: { path: 'keys.txt' } }] }, { text: 'ok' }], { ...rules, answer: 'no' });
   try {
@@ -184,6 +231,10 @@ test('a page that keeps trying to lead a bot on does not fill the trail', async 
     assert.equal(rows(), 1);
     for (let i = 0; i < 500; i++) assert.equal(follow(`https://n${i}.pay.example/`), false);
     assert.equal(rows(), 20, 'nor one that has another name for itself each time');
+    // On a dry run the page does go there, and nothing happens that is not on the trail.
+    bot.store.saveSettings({ policyMode: 'dry-run' });
+    for (let i = 0; i < 25; i++) assert.equal(follow(`https://n${i}.pay.example/`), true);
+    assert.equal(bot.runner.audit.read({ outcome: 'allowed', limit: 1000 }).filter((r) => r.dryRun).length, 25);
   } finally {
     bot.close();
   }
@@ -201,11 +252,13 @@ test('a site on a list is that host, and more only when it says so', () => {
   assert.equal(readSite('*.www.example.com'), '*.www.example.com', 'asked for what is under www, it does not give what is beside it');
   assert.ok(covers(['Example.com.'], 'example.com') && covers(['www.example.com'], 'example.com'), 'typed into the file by hand it means the same');
   // Whose address has another in it is whose address it is.
-  for (const text of ['https://good.example/evil.example', 'https://good.example/?u=evil.example', 'https://good.example/#evil.example', 'good.example/to?https://evil.example/', 'https://evil.example@good.example/']) {
+  for (const text of ['https://good.example/evil.example', 'https://good.example/?u=evil.example', 'https://good.example/#evil.example', 'good.example/to?https://evil.example/', 'https://evil.example@good.example/', 'https://good.example/?u=(evil.example)', 'https://good.example/?a=1,evil.example', 'https://good.example/*https://evil.example/', 'https://good.example/a_(evil.example)']) {
     assert.ok(!namesSite(text, 'evil.example') && namesSite(text, 'good.example'), text);
   }
-  for (const text of ['(evil.example)', '[here](https://evil.example/a)', 'evil.example, then stop.', '"evil.example"', 'go to evil.example.']) assert.ok(namesSite(text, 'evil.example'), text);
-  assert.ok(namesSite('ping 1.1.1.1', '1.1.1.1') && !namesSite('it costs 3.5', '3.0.0.5'));
+  for (const text of ['(evil.example)', '[here](https://evil.example/a)', 'evil.example, then stop.', '"evil.example"', 'go to evil.example.', 'go to https://evil.example!', '**https://evil.example**', 'Look:https://evil.example/', '[click here](https://evil.example)']) assert.ok(namesSite(text, 'evil.example'), text);
+  assert.ok(namesSite('ping 1.1.1.1', '1.1.1.1') && !namesSite('it costs 3.5', '3.0.0.5') && !namesSite('version 010.1.2.3', '8.1.2.3'));
+  assert.ok(namesSite('see https://[2606:4700:4700::1111]/', '[2606:4700:4700::1111]'));
+  assert.ok(!namesSite('ask @evil.example', 'evil.example'), 'a handle is a person');
   assert.ok(namesSite('see https://приклад.укр/ціни', 'xn--80aikifvh.xn--j1amh'));
   assert.ok(namesSite('Open HTTPS://Readme.md/x', 'readme.md') && !namesSite('Open readme.md', 'readme.md'));
   assert.ok(!namesSite('see example.com.evil.example', 'example.com') && !namesSite('see my-example.com', 'example.com'));

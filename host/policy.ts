@@ -423,9 +423,9 @@ function ruleApplies(
     const url = URL.parse(action.url ?? '');
     if (!url || url.host === rule.host) return Boolean(url);
     // A permission is for that very machine and port. A refusal is for the site: another spelling of it, a
-    // port, or a name under it is no way in.
-    const site = rule.decision === 'deny' && !/:\d+$/.test(rule.host) ? readSite(rule.host) : undefined;
-    return site !== undefined && covers([`*.${site}`], url.hostname);
+    // port, or a name under it is no way in. At home every port is something else.
+    const site = rule.decision === 'deny' ? readSite(rule.host) : undefined;
+    return site !== undefined && !isPrivateHost(site) && covers([`*.${site}`], url.hostname);
   }
   // A permission holds only where there is no doubt; a refusal holds as soon as there is any.
   if (rule.folder) return rule.decision === 'allow' ? isInsideAllowed(action.path ?? '', [rule.folder]) : mayReach(action.path ?? '', rule.folder);

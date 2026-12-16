@@ -50,19 +50,19 @@ const OPENING = ['openSync', 'readFileSync', 'writeFileSync', 'copyFileSync', 'r
  * whoever looks at the path before or after sees nothing wrong with it. A command in the box has to win a
  * race for this; here it always does.
  */
-async function swapped<T>(run: () => Promise<T>): Promise<T> {
+async function swapped<T>(run: () => Promise<T>, folder = 'dir'): Promise<T> {
   const real = Object.fromEntries(OPENING.map((name) => [name, fs[name]])) as Record<string, (...args: unknown[]) => unknown>;
   const move = (from: string, to: string) => renameSync(join(box, from), join(box, to));
   for (const name of OPENING) {
     (fs as unknown as Record<string, unknown>)[name] = (...args: unknown[]) => {
-      if (!args.some((a) => typeof a === 'string' && a.startsWith(join(box, 'dir')))) return real[name]!(...args);
-      move('dir', 'aside');
-      move('link', 'dir');
+      if (!args.some((a) => typeof a === 'string' && a.startsWith(join(box, folder)))) return real[name]!(...args);
+      move(folder, 'aside');
+      move('link', folder);
       try {
         return real[name]!(...args);
       } finally {
-        move('dir', 'link');
-        move('aside', 'dir');
+        move(folder, 'link');
+        move('aside', folder);
       }
     };
   }
@@ -134,6 +134,13 @@ test('and all of them work on a box nobody is swapping anything in', { skip }, a
   await use('CopyToBox', { source: given, destination: 'tool.exe' });
   await use('CopyFromBox', { box_path: 'tool.exe', destination: join(root, 'out', 'tool.exe') });
   assert.match(readFileSync(join(root, 'out', 'tool.exe:Zone.Identifier'), 'utf8'), /ZoneId=3/);
+  // However the file is named, and however long the note has been made.
+  await use('CopyToBox', { source: `${given}\\`, destination: 'slash.exe' });
+  writeFileSync(join(box, 'tool.exe:Zone.Identifier'), '[ZoneTransfer]\r\nZoneId=3\r\n'.padEnd(100_000));
+  await use('CopyFromBox', { box_path: `${join(box, 'tool.exe')}\\`, destination: join(root, 'out', 'long.exe') });
+  for (const copy of [join(box, 'slash.exe'), join(root, 'out', 'long.exe')]) {
+    if (existsSync(copy)) assert.match(readFileSync(`${copy}:Zone.Identifier`, 'utf8'), /ZoneId=3/, copy);
+  }
   // A link that simply lies there was refused before, and is.
   assert.match(await use('Read', { path: 'link/f.txt' }), /^refused: Path is outside your box/);
 });
@@ -144,7 +151,7 @@ test('what Halo puts into a box by itself does not go through a link either', { 
   const before = theirs();
   for (const name of ['reference', 'inbox', '.tmp']) {
     renameSync(join(box, 'link'), join(box, name));
-    ensureReference(box);
+    await ensureReference(box);
     const bot = new Runner({ store, emit: () => {}, computer: {} as never });
     bot.submitUserMessage(agent.id, 'here', [{ path: given, name: 'given.txt', size: 7 }]);
     bot.stop(agent.id);
@@ -155,6 +162,17 @@ test('what Halo puts into a box by itself does not go through a link either', { 
     rmSync(join(box, 'inbox'), { recursive: true, force: true });
     rmSync(join(box, '.tmp'), { recursive: true, force: true });
   }
+});
+
+test("and Halo's notes for the bot do not go through one that is there only while they are written", { skip }, async () => {
+  layOut();
+  mkdirSync(join(box, 'reference'));
+  writeFileSync(join(outside, 'troubleshooting.md'), 'about my boiler');
+  const before = theirs();
+  await swapped(async () => ensureReference(box), 'reference');
+  assert.deepEqual(theirs(), before);
+  await ensureReference(box);
+  assert.match(readFileSync(join(box, 'reference', 'troubleshooting.md'), 'utf8'), /SelfCheck/);
 });
 
 test('a copy names a file and not a part of one, where the note about the internet would be left behind', { skip }, async () => {

@@ -639,7 +639,10 @@ fn prepare_scratch(box_dir: &str) {
             .map(|local| format!("{local}\\Microsoft\\Windows\\PowerShell\\ModuleAnalysisCache"))
             .filter(|path| std::path::Path::new(path).exists());
         if let Some(seed) = own.or_else(|| std::env::var("PSModuleAnalysisCachePath").ok()) {
-            let _ = std::fs::copy(seed, &cache);
+            // Only where there is nothing: what is there by now is not this helper's to replace.
+            if let (Ok(mut from), Ok(mut to)) = (std::fs::File::open(seed), std::fs::File::options().write(true).create_new(true).open(&cache)) {
+                let _ = std::io::copy(&mut from, &mut to);
+            }
         }
     }
     std::env::set_var("PSModuleAnalysisCachePath", cache);

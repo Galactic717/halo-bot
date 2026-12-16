@@ -34,7 +34,7 @@ export function covers(list: string[] | undefined, hostname: string): boolean {
 const FILE_ENDINGS = /\.(?:md|zip|mov|py|rs|sh|pl|ps|cc|tf|ac|am)$/i;
 
 /** A name at the front of a word, or an address in four numbers; "3.5" is neither. */
-const NAME = /^(?:(?:[\p{L}\p{N}-]+\.)+[\p{N}-]*\p{L}[\p{L}\p{N}-]+|\d+\.\d+\.\d+\.\d+)(?![\p{L}\p{N}@_-]|\.[\p{L}\p{N}])/u;
+const NAME = /^(?:(?:[\p{L}\p{N}-]+\.)+[\p{N}-]*\p{L}[\p{L}\p{N}-]+|(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){3})(?![\p{L}\p{N}@_-]|\.[\p{L}\p{N}])/u;
 
 /**
  * Whether somebody who wrote this named the site in it.
@@ -43,11 +43,12 @@ const NAME = /^(?:(?:[\p{L}\p{N}-]+\.)+[\p{N}-]*\p{L}[\p{L}\p{N}-]+|\d+\.\d+\.\d
  * archive has, names the first. An address to write to names no site.
  */
 export function namesSite(text: string, hostname: string): boolean {
-  return text.split(/[\s<>()[\]{}"'`«»“”„‘’,;|*]+/).some((word) => {
-    const link = /^https?:\/\//i.test(word);
-    const name = link ? word : NAME.exec(word)?.[0];
-    if (!name || (!link && FILE_ENDINGS.test(name))) return false;
-    const named = URL.parse(link ? name : `https://${name}`)?.hostname;
+  return text.split(/[\s<>"«»“”]+/).some((word) => {
+    // A link may have "here](" or "look:" in front of it, and what ends a sentence behind it.
+    const link = /^[^/?#=&]*?https?:\/\/([^/?#\\]*)/i.exec(word)?.[1]?.replace(/[^\p{L}\p{N}\]]+$/u, '');
+    const name = link ?? NAME.exec(word.replace(/^[^\p{L}\p{N}@]+/u, ''))?.[0];
+    if (!name || (link === undefined && FILE_ENDINGS.test(name))) return false;
+    const named = URL.parse(`https://${name}`)?.hostname;
     return named !== undefined && sameSite(named, hostname);
   });
 }

@@ -6,8 +6,8 @@
 // Windows does not let a box make a link to a place it cannot write to, but it does let it rename one the
 // user left there. So a file is opened first, and then the open file is asked where it is.
 import { spawn } from 'node:child_process';
-import { closeSync, fstatSync, ftruncateSync, futimesSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, normalize, resolve } from 'node:path';
+import { closeSync, existsSync, fstatSync, ftruncateSync, futimesSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
 import { boxHelper } from './box.ts';
 import { isInside } from './policy.ts';
 
@@ -74,7 +74,7 @@ async function whereIs(fd: number, path: string): Promise<string> {
  * at. All that can have been made elsewhere by then is an empty file, which is taken away again, and the
  * empty folders in front of it.
  */
-export async function withBoxFile<T>(box: string, path: string, how: 'r' | 'r+' | 'w', use: (fd: number) => T | Promise<T>): Promise<T> {
+export async function withBoxFile<T>(box: string, path: string, how: 'r' | 'r+' | 'w', use: (fd: number, /** Its path in the box, in the one spelling it has. */ at: string) => T | Promise<T>): Promise<T> {
   const full = pathInBox(box, path);
   let made = false;
   let fd: number;
@@ -89,13 +89,13 @@ export async function withBoxFile<T>(box: string, path: string, how: 'r' | 'r+' 
     }
   } else fd = openSync(full, how);
   try {
-    const at = await whereIs(fd, full);
-    if (!isInside(realpathSync.native(box), at)) {
+    const [root, at] = [realpathSync.native(box), await whereIs(fd, full)];
+    if (!isInside(root, at)) {
       if (made) rmSync(at, { force: true });
       throw outside(path);
     }
     if (how === 'w') ftruncateSync(fd);
-    return await use(fd);
+    return await use(fd, relative(root, at));
   } finally {
     closeSync(fd);
   }
@@ -126,8 +126,15 @@ function mustBeWhole(path: string) {
   if (basename(path).includes(':')) throw new Error(`${path} is a part of a file. Give the name of the file.`);
 }
 
-/** Where Windows notes that a file came from the internet, so that it is careful about running it. It goes where the file goes. */
+/**
+ * Where Windows notes that a file came from the internet, so that it is careful about running it. It goes
+ * where the file goes, and is looked for under the file's one real name: `tool.exe\\` opens tool.exe too.
+ */
 const MARK = ':Zone.Identifier';
+/** For a note that somebody has made too long to be one. */
+const PLAIN_MARK = Buffer.from('[ZoneTransfer]\r\nZoneId=3\r\n');
+
+const readMark = (fd: number): Buffer => (fstatSync(fd).size > 64 * 1024 ? PLAIN_MARK : readFileSync(fd));
 
 /** Copies a file from anywhere on this computer into a box. */
 export async function copyIntoBox(box: string, from: string, to: string) {
@@ -135,23 +142,18 @@ export async function copyIntoBox(box: string, from: string, to: string) {
   const source = openSync(from, 'r');
   try {
     mustBeFile(source, from);
-    await withBoxFile(box, to, 'w', (fd) => pour(source, fd));
+    const landed = await withBoxFile(box, to, 'w', (fd, at) => (pour(source, fd), at));
+    const mark = `${realpathSync.native(from)}${MARK}`;
+    if (existsSync(mark)) await withBoxFile(box, `${landed}${MARK}`, 'w', (fd) => fill(fd, readFileSync(mark)));
   } finally {
     closeSync(source);
   }
-  let mark: Buffer;
-  try {
-    mark = readFileSync(`${from}${MARK}`);
-  } catch {
-    return;
-  }
-  await withBoxFile(box, `${to}${MARK}`, 'w', (fd) => fill(fd, mark));
 }
 
 /** Copies a file out of a box to anywhere on this computer. */
 export async function copyOutOfBox(box: string, from: string, to: string) {
   [from, to].forEach(mustBeWhole);
-  await withBoxFile(box, from, 'r', (fd) => {
+  const source = await withBoxFile(box, from, 'r', (fd, at) => {
     mustBeFile(fd, from);
     mkdirSync(dirname(to), { recursive: true });
     const copy = openSync(to, 'w');
@@ -160,9 +162,10 @@ export async function copyOutOfBox(box: string, from: string, to: string) {
     } finally {
       closeSync(copy);
     }
+    return at;
   });
-  const mark = await withBoxFile(box, `${from}${MARK}`, 'r', (fd) => (fstatSync(fd).size > 64 * 1024 ? null : readFileSync(fd))).catch(() => null);
-  if (mark) writeFileSync(`${to}${MARK}`, mark);
+  const mark = await withBoxFile(box, `${source}${MARK}`, 'r', readMark).catch(() => null);
+  if (mark) writeFileSync(`${realpathSync.native(to)}${MARK}`, mark);
 }
 
 /** Puts a file of Halo's own making into a box: a screenshot, a picture, a download. Returns its full path. */

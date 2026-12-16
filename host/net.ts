@@ -101,7 +101,8 @@ export async function fetchPage(
         throw new Error(`it leads on to ${to.host}, which is not on your list of sites. If the job needs that page, open ${to.href.slice(0, 400)} itself and the user will be asked`);
       }
       // Leave for one address at home is not leave for its neighbours, nor for coming back from the web.
-      allowPrivate &&= isPrivateHost(url.hostname) && (opts.mayFollow !== undefined || to.host === url.host);
+      // A name on the web has to prove that it is there, whoever sent us to it.
+      allowPrivate &&= isPrivateHost(url.hostname) && isPrivateHost(to.hostname) && (opts.mayFollow !== undefined || to.host === url.host);
       url = to;
       continue;
     }

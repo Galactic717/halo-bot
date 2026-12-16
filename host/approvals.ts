@@ -153,15 +153,15 @@ export class Approvals {
       id: randomUUID(),
       when: request.summary,
       decision: decision === 'always' ? 'allow' : 'deny',
-      // A site that was refused is refused to the browser and to WebFetch alike.
-      ...(scope.kind === 'site' ? { host: scope.site } : { surface: request.surface }),
+      // An address that was refused is refused to the browser and to WebFetch alike.
+      ...(scope.kind === 'site' ? { host: scope.site } : scope.kind === 'host' && decision === 'never' ? {} : { surface: request.surface }),
       ...(scope.kind === 'command' ? { commandPrefix: scope.text, ...(scope.exact ? { commandExact: true } : {}) } : {}),
       ...(scope.kind === 'folder' ? { folder: scope.path } : {}),
       ...(scope.kind === 'host' ? { host: scope.host } : {}),
       ...(scope.kind === 'tool' ? { tool: scope.tool } : {}),
     };
     const same = (r: AutoReviewRule) =>
-      r.surface === rule.surface && r.commandPrefix === rule.commandPrefix && r.folder === rule.folder && r.host === rule.host && r.tool === rule.tool;
+      (r.surface === rule.surface || (rule.host !== undefined && !(r.surface && rule.surface))) && r.commandPrefix === rule.commandPrefix && r.folder === rule.folder && r.host === rule.host && r.tool === rule.tool;
     // Changing one's mind replaces the old answer instead of leaving both in the list.
     this.store.saveSettings({ rules: [...this.store.getSettings().rules.filter((r) => !same(r)), rule] });
     this.emit({ type: 'settings', settings: this.store.getSettings() });
