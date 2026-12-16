@@ -1,13 +1,11 @@
 import { deflateSync } from 'node:zlib';
 
 // The Halo mark, as signed distance fields in normalised units (0..1 across the
-// icon), so one set of numbers renders every size on every platform. Sampled 3x3
-// per pixel: antialiasing without a rasteriser dependency.
-//
-// Shared by scripts/make-icon.mjs (Windows .ico/.png) and
-// scripts/make-android-icons.mjs (adaptive launcher icons).
+// icon), so one set of numbers renders every size. Sampled 3x3 per pixel:
+// antialiasing without a rasteriser dependency. Drawn into files by
+// scripts/make-icon.mjs.
 
-export const CORNER = 0.225; // rounded-square radius
+const CORNER = 0.225; // rounded-square radius
 const PLATE_TOP = [54, 54, 54];
 const PLATE_BOTTOM = [27, 27, 27];
 const FACE_DIM = [159, 159, 159]; // bottom-left of the blob
@@ -63,22 +61,8 @@ function sdEye(x, y, eye) {
   return Math.hypot(px - ux * t, py - uy * t) - eye.r;
 }
 
-/** The plate's vertical gradient at v, as a CSS-ish hex string. */
-export function plateColor(v = 0.5) {
-  const [r, g, b] = lerpColor(PLATE_TOP, PLATE_BOTTOM, v);
-  return `#${[r, g, b].map((c) => Math.round(c).toString(16).padStart(2, '0')).join('')}`;
-}
-
-/**
- * One frame of the mark as raw RGBA.
- *
- * `layers` picks what is drawn: 'all' is the full icon, 'plate' is the background
- * without the face, 'face' is the blob and eyes on transparency. Android's adaptive
- * icon wants the last two separately, because the system animates them apart.
- * `scale` shrinks the art inside the canvas, which is how the face lands inside the
- * 66% safe zone of a 108dp foreground.
- */
-export function renderRGBA(size, { layers = 'all', scale = 1 } = {}) {
+/** One frame of the mark as raw RGBA. */
+export function renderRGBA(size) {
   const px = Buffer.alloc(size * size * 4);
   const step = 1 / size;
   const SS = 3; // 3x3 supersampling
@@ -94,19 +78,10 @@ export function renderRGBA(size, { layers = 'all', scale = 1 } = {}) {
       let b = 0;
       let a = 0;
       for (const [ox, oy] of offsets) {
-        // Art space: the canvas, re-centred and shrunk by `scale`.
-        const u = ((x + ox) * step - 0.5) / scale + 0.5;
-        const v = ((y + oy) * step - 0.5) / scale + 0.5;
-        const onPlate = sdRoundedSquare(u, v, CORNER) <= 0;
-        const onFace = sdBlob(u, v) <= 0;
-
-        let color = null;
-        if (layers === 'face') {
-          if (onFace) color = faceColor(u, v);
-        } else if (onPlate) {
-          color = layers === 'plate' || !onFace ? lerpColor(PLATE_TOP, PLATE_BOTTOM, v) : faceColor(u, v);
-        }
-        if (!color) continue;
+        const u = (x + ox) * step;
+        const v = (y + oy) * step;
+        if (sdRoundedSquare(u, v, CORNER) > 0) continue;
+        const color = sdBlob(u, v) <= 0 ? faceColor(u, v) : lerpColor(PLATE_TOP, PLATE_BOTTOM, v);
         a += 1;
         r += color[0];
         g += color[1];

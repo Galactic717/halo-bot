@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { renderRGBA, toPNG } from './icon-art.mjs';
 
-// Writes build/icon.ico and build/icon.png from the shared mark in icon-art.mjs.
+// Writes build/icon.ico and build/icon.png from the mark in icon-art.mjs.
 // PNG-in-ICO, which Windows has supported since Vista — no image library needed.
 
 const SIZES = [16, 24, 32, 48, 64, 128, 256];
