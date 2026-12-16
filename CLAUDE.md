@@ -14,7 +14,7 @@
    recorded. llama.cpp quirks (stream_options, missing tool_calls) handled, not assumed away.
 5. Irreversible actions stop for a human; the audit row exists before the action; bots stay out of each
    other's logins; anything from web/files/other bots arrives fenced as data.
-6. Builds and runs on Windows. `npm run typecheck`, `npm run lint`, `npm test`, `npm run verify`, `npm run verify:browser` green.
+6. Builds and runs on Windows. `npm run typecheck`, `npm run lint`, `npm test`, `npm run verify`, `npm run verify:browser` green; `npm run verify:package` after `npm run package`.
 7. README / Setup / About say what this build actually does.
 
 ## Layout
@@ -22,7 +22,8 @@
 - `host/` — runtime, no Electron imports. `runner.ts` is the loop + the one gate. `provider.ts` speaks to
   models. `tools.ts` puts the tool table together from the area modules in `tools/`. `prompt.ts` builds the system prompt. `policy.ts` decides,
   `audit.ts` records (hash-chained), `fence.ts` marks untrusted text, `box.ts` + `native/halo-box`
-  confine a bot's shell in its own AppContainer.
+  confine a bot's shell in its own AppContainer. `boxfile.ts` is how Halo's tools reach a file in a box: it opens it, then asks
+  the open handle where it is. Anything new that reads or writes there for a bot goes through it. `sites.ts` reads a bot's list of sites.
 - `electron/` — main process, IPC, per-bot browser (`computer.ts`, `page.ts`), local models, phone, box files.
 - `src/` — React renderer. Conversations live in `conversations.ts`, outside React, so a streaming bot redraws one message.
 - `host/shelltext.ts` splits a PowerShell command; the gate, the floor and the review all read it through that.
@@ -41,6 +42,8 @@
 - The front of the prompt is the cost on a local model: never put anything that changes per step into the system prompt, because
   llama.cpp reuses its cache only up to the first differing token.
 - OpenRouter free models only (`:free`); 50 requests/day on this account.
+- Never start Halo from source on the data folder of the installed app: the installed one encrypts its cookies, and a run from
+  source signs every bot out.
 - The owner's app data (`%APPDATA%\Halo Bot`) had its old bots moved to `_archive_2026-09-27\` on request —
   moved, not deleted.
 - Track work in `TASKS.md`. End-of-shift log goes in `docs/WORK_<date>.md`, brutal register.
