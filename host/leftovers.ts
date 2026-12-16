@@ -1,6 +1,6 @@
 // What a turn left behind, read off the disk and not off what the bot says: whether anything in its box
 // changed, and which files it was shown and never opened.
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { withBoxFile } from './boxfile.ts';
 
@@ -18,7 +18,7 @@ function files(box: string): { path: string; name: string; at: number }[] {
       const path = join(dir, entry.name);
       if (entry.isDirectory()) {
         if (depth < 6) into(path, depth + 1);
-      } else found.push({ path, name: entry.name, at: statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0 });
+      } else found.push({ path, name: entry.name, at: lstatSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0 });
     }
   };
   try {

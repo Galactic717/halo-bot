@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathInBox } from './boxfile.ts';
 
 /**
  * Long reference material lives on disk in the bot's own box, not in the system prompt.
@@ -90,8 +91,9 @@ export const REFERENCE_DIR = 'reference';
 export function ensureReference(boxDir: string): void {
   const dir = join(boxDir, REFERENCE_DIR);
   for (const [name, body] of Object.entries(DOCS)) {
-    const path = join(dir, name);
     try {
+      // The bot can put a link of the user's under this name, and these would replace files of theirs.
+      const path = pathInBox(boxDir, join(dir, name));
       if (existsSync(path) && readFileSync(path, 'utf8') === body) continue;
       mkdirSync(dir, { recursive: true });
       writeFileSync(path, body, 'utf8');

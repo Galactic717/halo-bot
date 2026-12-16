@@ -40,6 +40,7 @@
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::MetadataExt;
 use std::process::exit;
 
 type Handle = *mut core::ffi::c_void;
@@ -620,6 +621,10 @@ unsafe fn bounded_job() -> Handle {
 /// user's own, which this helper вЂ” not the container вЂ” can read.
 fn prepare_scratch(box_dir: &str) {
     let scratch = format!("{}\\.tmp", box_dir.trim_end_matches('\\'));
+    // This is written with the user's rights, and the bot can put a link of theirs under this name.
+    if std::fs::symlink_metadata(&scratch).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0) {
+        return;
+    }
     if std::fs::create_dir_all(&scratch).is_err() {
         return;
     }

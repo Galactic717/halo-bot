@@ -34,7 +34,7 @@ import { join } from 'node:path';
  * node when the tests and the probe run it directly, and `__dirname` exists in only one of those —
  * naming it makes node refuse the file outright as ambiguous.
  */
-export function helperPath(resourcesPath?: string, installed = !process.defaultApp): string | null {
+export function helperPath(resourcesPath: string | undefined = process.resourcesPath, installed = !process.defaultApp): string | null {
   const candidates =
     resourcesPath && installed
       ? [join(resourcesPath, 'halo-box.exe')]
@@ -50,7 +50,7 @@ let resolved: string | null | undefined;
  * Cached because it is asked for on every shell call, and `undefined` rather than `null` marks "not
  * looked yet" so a genuine absence is not re-probed on every command.
  */
-export function boxHelper(resourcesPath?: string): string | null {
+export function boxHelper(resourcesPath: string | undefined = process.resourcesPath): string | null {
   if (resolved === undefined) resolved = helperPath(resourcesPath);
   return resolved;
 }

@@ -77,7 +77,8 @@ async function main() {
       fetch('http://127.0.0.1:${port()}/router?fetch',{mode:'no-cors'}).catch(()=>{});
       setTimeout(()=>{location=URL.createObjectURL(new Blob(['<title>Blob</title><script>window.open("http://127.0.0.1:${port()}/router?open");location="http://127.0.0.1:${port()}/router?blob"<'+'/script>'],{type:'text/html'}))},600)</script>`);
     if (req.url?.startsWith('/router')) return void (atHome.push(req.url), res.end('<title>Router</title>admin'));
-    if (req.url === '/links') return void res.end(`<title>Links</title><a href="http://other.example:${port()}/second">Other site</a> <a href="http://other.example:${port()}/second" target=_blank>Other tab</a> <a href="http://fine.example:${port()}/second">Fine site</a> <button onclick="location='http://other.example:${port()}/second'">By script</button> <a href="/away">By redirect</a>`);
+    if (req.url === '/links') return void res.end(`<title>Links</title><a href="http://other.example:${port()}/second">Other site</a> <a href="http://other.example:${port()}/second" target=_blank>Other tab</a> <a href="http://fine.example:${port()}/second">Fine site</a> <button onclick="location='http://other.example:${port()}/second'">By script</button> <a href="/away">By redirect</a> <a href="/refresh">By refresh</a> <form action="http://other.example:${port()}/second" method=post><button>By form</button></form>`);
+    if (req.url === '/refresh') return void res.end(`<title>Refresh</title><meta http-equiv=refresh content="0;url=http://other.example:${port()}/second">`);
     if (req.url === '/moved') return void res.end('<title>Moved</title><script>location.replace("/gone")</script>');
     if (req.url === '/second') return void res.end('<title>Second</title><p>You made it</p>');
     res.end(PAGE);
@@ -211,17 +212,27 @@ async function main() {
   // From a site the bot was let open to one it was not.
   const links = `http://shop.example:${port()}/links`;
   await computer.navigate(bot, links);
-  for (const name of ['Other site', 'Other tab', 'By script', 'By redirect']) {
+  for (const name of ['Other site', 'Other tab', 'By script', 'By redirect', 'By form', 'By refresh']) {
     const answer = await act('click', name);
     const url = computer.address(bot);
-    check(url === links && /other\.example:\d+\/second, which is not on your list/.test(answer), `"${name}" does not take the bot to a site nobody let it open, and it is told`, `${url} ${answer}`);
+    check(new URL(url).hostname === 'shop.example' && /other\.example:\d+\/second, which is not on your list/.test(answer), `"${name}" does not take the bot to a site nobody let it open, and it is told`, `${url} ${answer}`);
   }
+  await computer.navigate(bot, links);
   const away = await computer.navigate(bot, `http://shop.example:${port()}/away`);
   check(away.url === links && /other\.example/.test(away.note ?? ''), 'nor does an address that leads on there', JSON.stringify(away));
   check(!/not on your list/.test(await act('click', 'Fine site')) && computer.address(bot).startsWith('http://fine.example'), 'a site it may open opens', computer.address(bot));
   check(led.includes('shop.example -> fine.example'), 'the question is put with where the page was from', led.join(', '));
   check((await computer.open(bot, `http://shop.example:${port()}/away`)).title === 'Second', 'the address bar goes wherever the person says');
   await computer.open(bot, links);
+  // Where the person was is not somewhere the bot was let go, and going back is going.
+  await computer.open(bot, `http://other.example:${port()}/second`);
+  await computer.navigate(bot, links);
+  const back = await computer.act(bot, 'back', {});
+  check(computer.address(bot) === links && /Not gone back/.test(back) && /other\.example/.test(back), 'nor does going back to where the person was', `${computer.address(bot)} ${back}`);
+  await computer.startTeaching(bot);
+  await act('click', 'Other site');
+  check(computer.address(bot) === links, 'nor does being taught, when it is the bot that presses', computer.address(bot));
+  await computer.stopTeaching();
   computer.takeControl(bot);
   const press = async (name: string) => {
     // What a person presses goes to the page, and not through the bot's hands.

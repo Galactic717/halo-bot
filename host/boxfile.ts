@@ -7,7 +7,7 @@
 // user left there. So a file is opened first, and then the open file is asked where it is.
 import { spawn } from 'node:child_process';
 import { closeSync, fstatSync, ftruncateSync, futimesSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
-import { dirname, isAbsolute, join, normalize, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, normalize, resolve } from 'node:path';
 import { boxHelper } from './box.ts';
 import { isInside } from './policy.ts';
 
@@ -50,7 +50,7 @@ export function pathInBox(box: string, path: string): string {
 /** Asks the helper about the file that is open here. */
 function askAbout(fd: number, what: '--where' | '--entries'): Promise<string[]> {
   return new Promise((answer, fail) => {
-    const child = spawn(boxHelper(process.resourcesPath)!, [what], { stdio: [fd, 'pipe', 'ignore'], windowsHide: true });
+    const child = spawn(boxHelper(process.resourcesPath)!, [what], { stdio: [fd, 'pipe', 'ignore'], windowsHide: true, timeout: 10_000 });
     let out = '';
     child.stdout!.setEncoding('utf8').on('data', (text: string) => (out += text));
     child.on('error', fail);
@@ -62,7 +62,8 @@ function askAbout(fd: number, what: '--where' | '--entries'): Promise<string[]> 
 async function whereIs(fd: number, path: string): Promise<string> {
   // Without the helper no command runs in a box either, so there is nobody there to swap anything.
   if (!boxHelper(process.resourcesPath)) return realpathSync.native(path);
-  const [at = ''] = await askAbout(fd, '--where');
+  const [at] = await askAbout(fd, '--where');
+  if (!at) throw new Error('Halo could not tell where that file is, so it did not touch it.');
   return at.replace(/^\\\\\?\\(UNC\\)?/, (_, share) => (share ? '\\\\' : ''));
 }
 
@@ -120,11 +121,17 @@ function mustBeFile(fd: number, path: string) {
   if (!fstatSync(fd).isFile()) throw new Error(`${path} is a folder, not a file.`);
 }
 
+/** `tool.exe::$DATA` is tool.exe by another name, and the mark is not found under it. */
+function mustBeWhole(path: string) {
+  if (basename(path).includes(':')) throw new Error(`${path} is a part of a file. Give the name of the file.`);
+}
+
 /** Where Windows notes that a file came from the internet, so that it is careful about running it. It goes where the file goes. */
 const MARK = ':Zone.Identifier';
 
 /** Copies a file from anywhere on this computer into a box. */
 export async function copyIntoBox(box: string, from: string, to: string) {
+  [from, to].forEach(mustBeWhole);
   const source = openSync(from, 'r');
   try {
     mustBeFile(source, from);
@@ -143,6 +150,7 @@ export async function copyIntoBox(box: string, from: string, to: string) {
 
 /** Copies a file out of a box to anywhere on this computer. */
 export async function copyOutOfBox(box: string, from: string, to: string) {
+  [from, to].forEach(mustBeWhole);
   await withBoxFile(box, from, 'r', (fd) => {
     mustBeFile(fd, from);
     mkdirSync(dirname(to), { recursive: true });
@@ -153,7 +161,7 @@ export async function copyOutOfBox(box: string, from: string, to: string) {
       closeSync(copy);
     }
   });
-  const mark = await withBoxFile(box, `${from}${MARK}`, 'r', (fd) => readFileSync(fd)).catch(() => null);
+  const mark = await withBoxFile(box, `${from}${MARK}`, 'r', (fd) => (fstatSync(fd).size > 64 * 1024 ? null : readFileSync(fd))).catch(() => null);
   if (mark) writeFileSync(`${to}${MARK}`, mark);
 }
 

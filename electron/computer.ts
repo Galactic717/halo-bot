@@ -96,8 +96,14 @@ interface Screen {
   downloads: string[];
   /** Addresses the page tried to take the bot to, and was not let, since it was last told. */
   turnedAway: string[];
-  /** The address bar is loading something for the person, whoever has the wheel. */
-  forPerson: boolean;
+  /** How often that has happened. */
+  refusals: number;
+  /** What the address bar is loading for the person, whoever has the wheel. */
+  forPerson: number;
+  /** What the bot is in the middle of. What a page does then is the bot's doing, also while it is being taught. */
+  forBot: number;
+  /** Whether a page may take the browser to this address. A no is kept for the bot. */
+  mayLead: (to: string, from?: string) => boolean;
 }
 
 /**
@@ -127,6 +133,7 @@ export class Computer implements ComputerPort {
   private looked = new Set<string>();
   /** Downloads of one bot's browser session go into its box; set up once per session. */
   private downloadsWired = new Set<string>();
+  private landing: Promise<void> = Promise.resolve();
   private searcher: { view: WebContentsView; idle: NodeJS.Timeout } | null = null;
 
   private backstageWindow: BaseWindow | null = null;
@@ -177,8 +184,9 @@ export class Computer implements ComputerPort {
     const mayLead = (to: string, from = view.webContents.getURL()) => {
       if (walksHome(to, from)) return false;
       const there = URL.parse(to);
-      const person = screen.forPerson || this.controlOf(agentId).holder === 'human' || this.teaching?.agentId === agentId;
+      const person = this.controlOf(agentId).holder === 'human' || (!screen.forBot && (screen.forPerson > 0 || this.teaching?.agentId === agentId));
       if (person || !there || !/^https?:$/.test(there.protocol) || this.mayFollow(agentId, there, URL.parse(URL.parse(from)?.origin ?? ''))) return true;
+      screen.refusals += 1;
       // A page can try a hundred times a second.
       if (!screen.turnedAway.includes(to) && screen.turnedAway.length < 5) screen.turnedAway.push(to);
       return false;
@@ -245,9 +253,9 @@ export class Computer implements ComputerPort {
     });
     view.webContents.on('did-navigate-in-page', pageChanged);
     view.webContents.on('page-title-updated', report);
-    const screen: Screen = { view, attached: true, lastUsed: Date.now(), downloads: [], turnedAway: [], forPerson: false };
-    // Left over from a page that is gone.
-    rmSync(this.halfway(agentId), { recursive: true, force: true });
+    const screen: Screen = { view, attached: true, lastUsed: Date.now(), downloads: [], turnedAway: [], refusals: 0, forPerson: 0, forBot: 0, mayLead };
+    // Handed to pages that are gone.
+    rmSync(this.halfway(agentId, 'out'), { recursive: true, force: true });
     this.wireDownloads(agentId, view.webContents.session);
     this.place(view, false);
     view.setBounds(OFFSCREEN);
@@ -629,18 +637,28 @@ export class Computer implements ComputerPort {
 
   async navigate(agentId: string, url: string) {
     this.assertBotHasControl(agentId);
-    const page = await this.load(agentId, url);
+    const page = await this.asBot(agentId, () => this.load(agentId, url));
     return { ...page, note: this.newsOf(agentId) };
   }
 
   /** The address bar, which is the person's whoever has the wheel. */
   async open(agentId: string, url: string) {
     const screen = this.screen(agentId);
-    screen.forPerson = true;
+    screen.forPerson += 1;
     try {
       return await this.load(agentId, url);
     } finally {
-      screen.forPerson = false;
+      screen.forPerson -= 1;
+    }
+  }
+
+  private async asBot<T>(agentId: string, work: () => Promise<T>): Promise<T> {
+    const screen = this.screen(agentId);
+    screen.forBot += 1;
+    try {
+      return await work();
+    } finally {
+      screen.forBot -= 1;
     }
   }
 
@@ -650,7 +668,7 @@ export class Computer implements ComputerPort {
     const screen = this.screen(agentId);
     const contents = screen.view.webContents;
     let status = 0;
-    const turnedAway = screen.turnedAway.length;
+    const { refusals } = screen;
     const answered = (_event: unknown, _url: string, code: number) => void (status = code);
     contents.on('did-navigate', answered);
     try {
@@ -658,7 +676,7 @@ export class Computer implements ComputerPort {
         // Aborted means another page or a download took its place, which is not a failure. Turned away at a
         // redirect is one to Chromium, and to the bot it is the answer.
         const message = String((error as Error).message ?? error);
-        if (!message.includes('ERR_ABORTED') && screen.turnedAway.length === turnedAway) throw new Error(`${target.host} could not be opened: ${/ERR_[A-Z_]+/.exec(message)?.[0] ?? message}`, { cause: error });
+        if (!message.includes('ERR_ABORTED') && screen.refusals === refusals) throw new Error(`${target.host} could not be opened: ${/ERR_[A-Z_]+/.exec(message)?.[0] ?? message}`, { cause: error });
       });
       // The page can send the bot on to another one by itself, and that one's answer is the one that counts.
       await this.settle(agentId);
@@ -670,7 +688,11 @@ export class Computer implements ComputerPort {
 
   async act(agentId: string, action: string, params: Record<string, unknown>): Promise<string> {
     this.assertBotHasControl(agentId);
-    const { view } = this.screen(agentId);
+    return this.asBot(agentId, () => this.carryOut(agentId, action, params));
+  }
+
+  private async carryOut(agentId: string, action: string, params: Record<string, unknown>): Promise<string> {
+    const { view, mayLead } = this.screen(agentId);
     const contents = view.webContents;
     const text = typeof params.text === 'string' ? params.text : '';
     const ref = typeof params.ref === 'string' ? params.ref.trim() : '';
@@ -686,8 +708,11 @@ export class Computer implements ComputerPort {
     };
 
     if (action === 'back') {
-      if (!contents.navigationHistory.canGoBack()) return 'There is no page to go back to.';
-      contents.navigationHistory.goBack();
+      const { navigationHistory: pages } = contents;
+      if (!pages.canGoBack()) return 'There is no page to go back to.';
+      // Going back asks nobody, and the page before may be one the person had open.
+      if (!mayLead(pages.getEntryAtIndex(pages.getActiveIndex() - 1).url)) return `Not gone back.${this.newsOf(agentId)}`;
+      pages.goBack();
       return after('Went back.');
     }
     if (action === 'scroll') return inPage(contents, scrollPage, typeof params.amount === 'number' ? params.amount : 600);
@@ -781,7 +806,7 @@ export class Computer implements ComputerPort {
   private async upload(agentId: string, contents: Electron.WebContents, target: Target, path: string): Promise<string> {
     // A copy out of the bot's reach. The page opens the file when it pleases, by its path, and a path in
     // the box may lead to any file on the computer by then.
-    const file = join(this.halfway(agentId), randomUUID(), basename(path));
+    const file = join(this.halfway(agentId, 'out'), randomUUID(), basename(path));
     try {
       await copyOutOfBox(this.boxDirFor(agentId), path, file);
     } catch {
@@ -808,29 +833,38 @@ export class Computer implements ComputerPort {
   private wireDownloads(agentId: string, browserSession: Electron.Session) {
     if (this.downloadsWired.has(agentId)) return;
     this.downloadsWired.add(agentId);
+    // Cut short when Halo was last closed.
+    rmSync(this.halfway(agentId, 'in'), { recursive: true, force: true });
     browserSession.on('will-download', (_event, item) => {
       const name = basename(item.getFilename()).replace(/[<>:"/\\|?*\p{Cc}]/gu, '_').replace(/^[._]+/, '') || 'file';
       // Chromium writes where it is told and follows any link on the way, so it is not told about the box.
-      const arriving = join(this.halfway(agentId), randomUUID());
-      mkdirSync(this.halfway(agentId), { recursive: true });
+      const arriving = join(this.halfway(agentId, 'in'), randomUUID());
+      mkdirSync(this.halfway(agentId, 'in'), { recursive: true });
       item.setSavePath(arriving);
       item.once('done', (_done, state) => {
         const size = Math.max(1, Math.round(item.getReceivedBytes() / 1024));
         const tell = (what: string) => void this.screens.get(agentId)?.downloads.push(what);
-        if (state !== 'completed') return tell(`${name} did not download (${state})`);
-        const box = this.boxDirFor(agentId);
-        let path = join('downloads', name);
-        for (let n = 2; existsSync(join(box, path)); n++) path = join('downloads', `${basename(name, extname(name))} (${n})${extname(name)}`);
-        void copyIntoBox(box, arriving, path)
-          .then(() => tell(`downloads/${basename(path)} (${size} KB)`), (error: Error) => tell(`${name} could not be put in your box: ${error.message}`))
-          .finally(() => rmSync(arriving, { force: true }));
+        const land = async () => {
+          if (state !== 'completed') return tell(`${name} did not download (${state})`);
+          const box = this.boxDirFor(agentId);
+          let path = join('downloads', name);
+          for (let n = 2; existsSync(join(box, path)); n++) path = join('downloads', `${basename(name, extname(name))} (${n})${extname(name)}`);
+          await copyIntoBox(box, arriving, path);
+          tell(`downloads/${basename(path)} (${size} KB)`);
+        };
+        // One after another, or two of one name take the same place.
+        this.landing = this.landing
+          .then(land)
+          .catch((error: Error) => tell(`${name} could not be put in your box: ${error.message}`))
+          .then(() => rmSync(arriving, { force: true }))
+          .catch((error: unknown) => log('warn', 'download.left', { error: String(error) }));
       });
     });
   }
 
   /** Beside the box: files on their way between it and a page, where no command of the bot's gets to them. */
-  private halfway(agentId: string): string {
-    return join(this.boxDirFor(agentId), '..', 'halfway');
+  private halfway(agentId: string, way: 'in' | 'out'): string {
+    return join(this.boxDirFor(agentId), '..', 'halfway', way);
   }
 
   /** What happened on the page that the bot did not do itself and has not been told. */

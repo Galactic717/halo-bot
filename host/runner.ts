@@ -16,7 +16,7 @@ import { EXCHANGES_AT_ONCE, extractMemories, MemoryStore } from './memory.ts';
 import { mentionedNames } from './mentions.ts';
 import { carriedOut, isSearchEngine, spokenAddress, type Known } from './leaks.ts';
 import { carriesData, isPrivateHost, namesHost } from './net.ts';
-import { putInBox } from './boxfile.ts';
+import { pathInBox, putInBox } from './boxfile.ts';
 import { IMAGE_TYPES, withPictures } from './pictures.ts';
 import { decideDetailed, reviewWithModel, summarize, type ActionSummary, type Verdict } from './policy.ts';
 import { buildCompactPrompt, buildSystemPrompt } from './prompt.ts';
@@ -149,8 +149,8 @@ export class Runner implements RunnerPort {
   private channelHops = new Map<string, number>();
   /** Run state an AG-UI agent handed back, per conversation, so a graph keeps its place. */
   private remoteState = new Map<string, unknown>();
-  /** When a page was last kept from leading a bot on to a site, so that each is written down once a minute at most. */
-  private turnedAway = new Map<string, number>();
+  /** Where pages were kept from leading a bot on to in the last minute, so that each is written down once. */
+  private turnedAway = new Map<string, { since: number; hosts: Set<string> }>();
   /** One press the user said yes to after the turn that asked had moved on. */
   private passes = new Map<string, { what: string; until: number }>();
 
@@ -366,6 +366,7 @@ export class Runner implements RunnerPort {
     this.memories.delete(agentId);
     this.skillStores.delete(agentId);
     this.passes.delete(agentId);
+    this.turnedAway.delete(agentId);
     this.memoryEdited(agentId);
     for (const key of [...this.remoteState.keys()]) if (parseConversationKey(key).agentId === agentId) this.remoteState.delete(key);
   }
@@ -406,9 +407,11 @@ export class Runner implements RunnerPort {
    * is the permission to read it, and the bot used to be given a path it then had to ask about.
    */
   private fromUser(agentId: string, text: string, attachments: NonNullable<Message['attachments']>): QueueItem {
-    const inbox = join(this.store.boxDir(agentId), 'inbox');
+    const box = this.store.boxDir(agentId);
+    const inbox = join(box, 'inbox');
     const given = attachments.flatMap((a) => {
       try {
+        pathInBox(box, inbox);
         mkdirSync(inbox, { recursive: true });
         const ext = extname(a.path);
         const stem = basename(a.path, ext);
@@ -1467,17 +1470,27 @@ export class Runner implements RunnerPort {
    * written down, and the bot is told it can ask for the address by name.
    */
   mayFollow(agentId: string, tool: 'Browser' | 'WebFetch', to: URL, from: URL | null): boolean {
-    if (isPrivateHost(to.hostname) || (from && sameSite(to.hostname, from.hostname))) return true;
+    const home = isPrivateHost(to.hostname);
+    // The rest of a site it was let open, unless a rule says otherwise. At home every port is a site of its own.
+    const same = from !== null && (home ? to.host === from.host : sameSite(to.hostname, from.hostname));
     const surface = tool === 'Browser' ? 'browser' : 'web';
-    const action: ActionSummary = { summary: `Follow a link to ${to.host}`, detail: to.href, url: to.href, intent: 'navigate', tool, ...(this.isNewSite(agentId, to) ? { newSite: true } : {}) };
+    const action: ActionSummary = {
+      summary: `Follow a link to ${to.host}`,
+      detail: to.href,
+      url: to.href,
+      intent: home && !same && !this.userNamed(agentId, to.host) ? 'reach_private' : 'navigate',
+      tool,
+      ...(!same && this.isNewSite(agentId, to) ? { newSite: true } : {}),
+    };
     const settings = this.store.getSettings();
     const verdict = decideDetailed(settings, surface, action, this.store.getAgent(agentId), agentId);
     if (verdict.decision === 'allow') return true;
     const dryRun = settings.policyMode === 'dry-run' && verdict.source !== 'hardline';
-    // A script can try this in a loop, and the trail is not its to fill.
-    const key = `${agentId} ${to.host} ${dryRun}`;
-    if (Date.now() - (this.turnedAway.get(key) ?? 0) > 60_000) {
-      this.turnedAway.set(key, Date.now());
+    // A script can try this in a loop, with another name each time, and the trail is not its to fill.
+    let lately = this.turnedAway.get(agentId);
+    if (!lately || Date.now() - lately.since > 60_000) this.turnedAway.set(agentId, (lately = { since: Date.now(), hosts: new Set() }));
+    if (!lately.hosts.has(to.host) && lately.hosts.size < FOLLOWS_WRITTEN_DOWN) {
+      lately.hosts.add(to.host);
       this.record(agentId, tool, surface, action, dryRun ? 'allowed' : 'refused', verdict, dryRun ? { dryRun } : {});
     }
     return dryRun;
@@ -1523,6 +1536,9 @@ export class Runner implements RunnerPort {
     return (await this.perform(ctx, toolName, args)).output;
   }
 }
+
+/** How many sites a minute a page can get on to the trail by trying to lead a bot there. */
+const FOLLOWS_WRITTEN_DOWN = 20;
 
 /** Tools that talk rather than work. */
 const CHECK_OPENS = '[Halo] Before this goes out';

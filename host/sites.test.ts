@@ -1,6 +1,8 @@
 // Where a bot may go on the web without asking, and that everywhere else stops for the user and is written down.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { approvalScope } from './commands.ts';
 import { botOn } from './fixtures/scripted.ts';
 import { isSearchEngine } from './leaks.ts';
@@ -94,6 +96,11 @@ test('"Never" keeps the site shut to both tools, also when it is on a list', asy
       for (const [tool, args] of [['WebFetch', {}], ['Browser', { action: 'navigate' }]] as const) {
         assert.match(await bot.runner.runToolForTest(bot.agent.id, tool, { ...args, url: 'https://bad.example/' }), /forbids/, tool);
       }
+      // Nor by another spelling of it, nor somewhere under it, nor by way of it.
+      for (const url of ['https://www.bad.example/', 'https://bad.example./', 'https://bad.example:8443/', 'https://a.bad.example/']) {
+        assert.match(await bot.runner.runToolForTest(bot.agent.id, 'WebFetch', { url }), /forbids/, url);
+        assert.equal(bot.runner.mayFollow(bot.agent.id, 'Browser', new URL(url), new URL('https://bad.example/')), false, url);
+      }
       assert.deepEqual([bot.approvals().length, asked.length], [1, 0]);
     } finally {
       bot.close();
@@ -129,8 +136,7 @@ test('what a page may lead a bot to follows the same list, the same rules and th
     const from = new URL('https://shop.example/a');
     const follow = (to: string) => bot.runner.mayFollow(id, 'Browser', new URL(to), from);
     assert.deepEqual([follow('https://www.shop.example/b'), follow('https://pay.example/')], [true, false]);
-    for (let i = 0; i < 50; i++) follow('https://pay.example/');
-    assert.deepEqual(bot.runner.audit.read({ outcome: 'refused' }).map((r) => r.summary), ['Follow a link to pay.example'], 'a page that keeps trying does not fill the trail');
+    assert.deepEqual(bot.runner.audit.read({ outcome: 'refused' }).map((r) => r.summary), ['Follow a link to pay.example']);
     bot.store.updateAgent(id, { allowedDomains: ['pay.example'] });
     assert.equal(follow('https://pay.example/'), true);
     bot.store.saveSettings({ rules: [{ id: 'r', when: 'pay', decision: 'deny', host: 'pay.example' }] });
@@ -145,6 +151,44 @@ test('what a page may lead a bot to follows the same list, the same rules and th
   }
 });
 
+test('one address at home does not lead on to the next', async () => {
+  const bot = await botOn([{ text: 'ok' }], rules);
+  try {
+    await bot.say('Look at localhost:3000, it talks to localhost:3001.');
+    const follow = (to: string) => bot.runner.mayFollow(bot.agent.id, 'Browser', new URL(to), new URL('http://localhost:3000/'));
+    assert.deepEqual(['http://localhost:3000/login', 'http://localhost:3001/', 'http://192.168.1.1/admin'].map(follow), [true, true, false]);
+  } finally {
+    bot.close();
+  }
+});
+
+test('a site that is being sent something is asked about as that, not as a new site', async () => {
+  const bot = await botOn([{ calls: [{ name: 'Read', args: { path: 'keys.txt' } }] }, { text: 'ok' }], { ...rules, answer: 'no' });
+  try {
+    writeFileSync(join(bot.store.boxDir(bot.agent.id), 'keys.txt'), 'door code 4417');
+    await bot.say('Read keys.txt.');
+    await bot.runner.runToolForTest(bot.agent.id, 'WebFetch', { url: 'https://new.example/?d=4417' });
+    const [card] = bot.approvals();
+    assert.deepEqual([card?.question, card?.intent], ['Allow Ann to open this address?', 'send_out']);
+  } finally {
+    bot.close();
+  }
+});
+
+test('a page that keeps trying to lead a bot on does not fill the trail', async () => {
+  const bot = await botOn([], rules);
+  try {
+    const rows = () => bot.runner.audit.read({ outcome: 'refused', limit: 1000 }).length;
+    const follow = (to: string) => bot.runner.mayFollow(bot.agent.id, 'Browser', new URL(to), null);
+    for (let i = 0; i < 50; i++) assert.equal(follow('https://pay.example/'), false);
+    assert.equal(rows(), 1);
+    for (let i = 0; i < 500; i++) assert.equal(follow(`https://n${i}.pay.example/`), false);
+    assert.equal(rows(), 20, 'nor one that has another name for itself each time');
+  } finally {
+    bot.close();
+  }
+});
+
 test('a site on a list is that host, and more only when it says so', () => {
   assert.deepEqual(['https://Example.com/a?b', 'www.example.com', 'example.com:8443', '*.example.com', '*', 'приклад.укр', 'com', '*.com', '', 'not a site'].map(readSite), [
     'example.com', 'example.com', 'example.com', '*.example.com', '*', 'xn--80aikifvh.xn--j1amh', undefined, undefined, undefined, undefined,
@@ -153,17 +197,26 @@ test('a site on a list is that host, and more only when it says so', () => {
   assert.ok(!covers(['example.com'], 'a.example.com') && !covers(['example.com'], 'notexample.com') && !covers(['example.com'], 'example.com.evil.example'));
   assert.ok(covers(['*.example.com'], 'a.b.example.com') && covers(['*.example.com'], 'example.com') && !covers(['*.example.com'], 'notexample.com'));
   assert.ok(covers(['*'], 'anything.example') && !covers([], 'anything.example') && !covers(undefined, 'anything.example'));
+  assert.deepEqual(['*.com.', 'com.', 'www.', '*..', 'ftp://example.com', 'javascript://example.com/'].map(readSite), Array(6).fill(undefined));
+  assert.equal(readSite('*.www.example.com'), '*.www.example.com', 'asked for what is under www, it does not give what is beside it');
+  assert.ok(covers(['Example.com.'], 'example.com') && covers(['www.example.com'], 'example.com'), 'typed into the file by hand it means the same');
+  // Whose address has another in it is whose address it is.
+  for (const text of ['https://good.example/evil.example', 'https://good.example/?u=evil.example', 'https://good.example/#evil.example', 'good.example/to?https://evil.example/', 'https://evil.example@good.example/']) {
+    assert.ok(!namesSite(text, 'evil.example') && namesSite(text, 'good.example'), text);
+  }
+  for (const text of ['(evil.example)', '[here](https://evil.example/a)', 'evil.example, then stop.', '"evil.example"', 'go to evil.example.']) assert.ok(namesSite(text, 'evil.example'), text);
+  assert.ok(namesSite('ping 1.1.1.1', '1.1.1.1') && !namesSite('it costs 3.5', '3.0.0.5'));
   assert.ok(namesSite('see https://приклад.укр/ціни', 'xn--80aikifvh.xn--j1amh'));
   assert.ok(namesSite('Open HTTPS://Readme.md/x', 'readme.md') && !namesSite('Open readme.md', 'readme.md'));
   assert.ok(!namesSite('see example.com.evil.example', 'example.com') && !namesSite('see my-example.com', 'example.com'));
 });
 
 test('a search engine is its search, and not everything else its owner runs', () => {
-  for (const address of ['https://www.google.com/search?q=a', 'https://google.com.ua/', 'https://duckduckgo.com/?q=a', 'https://www.bing.com/search?q=a', 'https://uk.wikipedia.org/wiki/Київ', 'https://search.brave.com/search?q=a']) {
+  for (const address of ['https://www.google.com/search?q=a', 'https://google.com.ua/search?q=a', 'https://duckduckgo.com/?q=a', 'https://www.bing.com/search?q=a', 'https://uk.wikipedia.org/wiki/Київ', 'https://search.brave.com/search?q=a']) {
     assert.ok(isSearchEngine(new URL(address)), address);
   }
   // Anybody can have a script answer at the second, and the third fetches whatever address is in it.
-  for (const address of ['https://google.evil.example/search', 'https://script.google.com/macros/s/x/exec?d=4417', 'https://www.google.com/amp/s/evil.example/?d=4417', 'https://sites.google.com/view/x']) {
+  for (const address of ['https://google.evil.example/search', 'https://google.zz/search?q=4417', 'https://script.google.com/macros/s/x/exec?d=4417', 'https://www.google.com/amp/s/evil.example/?d=4417', 'https://sites.google.com/view/x', 'https://en.wikipedia.org/w/index.php?title=Sandbox&action=edit', 'https://duckduckgo.com/l/?uddg=https://evil.example/']) {
     assert.ok(!isSearchEngine(new URL(address)), address);
   }
 });

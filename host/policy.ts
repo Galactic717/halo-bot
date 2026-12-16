@@ -5,6 +5,7 @@ import { matchesExpression } from './expression.ts';
 import { doesMoreThanOneThing, scopeAllows, scopeForbids } from './commands.ts';
 import { isPrivateHost, webUrl } from './net.ts';
 import { isLive, shellParts } from './shelltext.ts';
+import { covers, readSite } from './sites.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
@@ -418,7 +419,14 @@ function ruleApplies(
   if (rule.surface && rule.surface !== surface) return false;
   if (rule.intent && rule.intent !== action.intent) return false;
   if (rule.tool) return rule.tool === action.tool;
-  if (rule.host) return Boolean(action.url) && hostOf(action.url!) === rule.host;
+  if (rule.host) {
+    const url = URL.parse(action.url ?? '');
+    if (!url || url.host === rule.host) return Boolean(url);
+    // A permission is for that very machine and port. A refusal is for the site: another spelling of it, a
+    // port, or a name under it is no way in.
+    const site = rule.decision === 'deny' && !/:\d+$/.test(rule.host) ? readSite(rule.host) : undefined;
+    return site !== undefined && covers([`*.${site}`], url.hostname);
+  }
   // A permission holds only where there is no doubt; a refusal holds as soon as there is any.
   if (rule.folder) return rule.decision === 'allow' ? isInsideAllowed(action.path ?? '', [rule.folder]) : mayReach(action.path ?? '', rule.folder);
   if (rule.commandPrefix) {

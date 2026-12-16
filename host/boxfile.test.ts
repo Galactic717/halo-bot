@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { boxHelper, confineBox, forgetBox } from './box.ts';
 import { withPictures } from './pictures.ts';
+import { ensureReference } from './reference.ts';
+import { Runner } from './runner.ts';
 import { Store } from './store.ts';
 import { TOOLS_BY_NAME, type ToolContext } from './tools.ts';
 
@@ -136,6 +138,33 @@ test('and all of them work on a box nobody is swapping anything in', { skip }, a
   assert.match(await use('Read', { path: 'link/f.txt' }), /^refused: Path is outside your box/);
 });
 
+test('what Halo puts into a box by itself does not go through a link either', { skip }, async () => {
+  layOut();
+  writeFileSync(join(outside, 'troubleshooting.md'), 'about my boiler');
+  const before = theirs();
+  for (const name of ['reference', 'inbox', '.tmp']) {
+    renameSync(join(box, 'link'), join(box, name));
+    ensureReference(box);
+    const bot = new Runner({ store, emit: () => {}, computer: {} as never });
+    bot.submitUserMessage(agent.id, 'here', [{ path: given, name: 'given.txt', size: 7 }]);
+    bot.stop(agent.id);
+    spawnSync(helper!, ['--box', box, '--timeout-ms', '20000', '--', '1'], { windowsHide: true });
+    assert.deepEqual(theirs(), before, name);
+    renameSync(join(box, name), join(box, 'link'));
+    rmSync(join(box, 'reference'), { recursive: true, force: true });
+    rmSync(join(box, 'inbox'), { recursive: true, force: true });
+    rmSync(join(box, '.tmp'), { recursive: true, force: true });
+  }
+});
+
+test('a copy names a file and not a part of one, where the note about the internet would be left behind', { skip }, async () => {
+  layOut();
+  assert.match(await use('CopyToBox', { source: `${given}::$DATA`, destination: 'a.exe' }), /^refused: /);
+  assert.match(await use('CopyToBox', { source: given, destination: 'a.exe::$DATA' }), /^refused: /);
+  assert.match(await use('CopyFromBox', { box_path: 'dir/f.txt::$DATA', destination: join(root, 'out', 'b.exe') }), /^refused: /);
+  assert.equal(existsSync(join(box, 'a.exe')), false);
+});
+
 /** Sets the target of a link straight through the file system, as mklink would not: it checks for itself first. */
 const RELINK = `param([string]$Link, [string]$Target)
 Add-Type -TypeDefinition @'
@@ -167,6 +196,8 @@ test('Windows does not let a command in a box make a link out of it, but does le
   assert.equal(inBox(`.\\relink.ps1 own '${join(box, 'dir')}'`), 'LINKED');
   assert.equal(inBox(`.\\relink.ps1 out "${outside}"`), 'REFUSED 5');
   assert.equal(inBox(`.\\relink.ps1 own "${outside}"`), 'REFUSED 5', 'nor turn one of its own round');
+  assert.notEqual(spawnSync(helper!, ['--box', box, '--timeout-ms', '30000', '--', `cmd /c mklink /H hard.txt "${join(outside, 'f.txt')}"; exit $LASTEXITCODE`], { windowsHide: true }).status, 0);
+  assert.equal(existsSync(join(box, 'hard.txt')), false, 'nor give a file of the user\'s a second name in the box, which no path would show');
   // Which is why the tools look at what they have opened: a link the user put here can be given another name.
   inBox('[IO.Directory]::Move("$((Get-Location).ProviderPath)\\link", "$((Get-Location).ProviderPath)\\moved")');
   assert.equal(readFileSync(join(box, 'moved', 'f.txt'), 'utf8'), 'SECRET');

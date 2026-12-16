@@ -13,7 +13,7 @@ function scopeSentence(scope: ApprovalScope): string {
     case 'host':
       return `Always and Never cover ${scope.host}, for every bot.`;
     case 'site':
-      return `Always lets this bot open ${scope.site} from now on. Never keeps every bot away from it.`;
+      return `Always lets this bot open ${scope.site} from now on. Never keeps every bot away from it and all that is under it.`;
     case 'tool':
       return 'Always and Never cover this one tool, for every bot.';
     default:

@@ -10,7 +10,7 @@
 import { extractFile, listPackage } from '@electron/asar';
 import fuseTool from '@electron/fuses';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, normalize, resolve } from 'node:path';
 
@@ -89,7 +89,7 @@ const npm = text('LICENSES.npm.md');
 const unpacked = (f) => extractFile(asar, normalize(f)).toString();
 const bundle = packed.filter((f) => /renderer\/assets\/.*\.js$/.test(f)).map(unpacked).join('');
 check(['react', 'react-dom', 'react-markdown', 'remark-gfm', 'scheduler', 'micromark'].every((name) => npm.includes(`## ${name} `)) && /Permission is hereby granted/.test(npm), 'the licences of the npm packages in the window', npm.slice(0, 300));
-check(bundle.length > 100_000 && !unpacked('dist/main/main.cjs').includes('// node_modules/'), 'and none in the main process, which would need theirs too');
+check(bundle.length > 100_000 && !/\/\/ node_modules\//.test(unpacked('dist/main/main.cjs') + unpacked('dist/main/preload.cjs')), 'and none in the main process, which would need theirs too');
 check(/Rust/.test(text('LICENSES.rust.html')) && /Apache License/.test(text('LICENSES.rust.html')), "those of Rust's library, which is in the box helper");
 check(text('LICENSE.electron.txt') !== '' && text('LICENSES.chromium.html') !== '', 'those of Electron and Chromium');
 
@@ -138,25 +138,24 @@ try {
   const archive = join(copy, 'resources', 'app.asar');
   const bytes = readFileSync(archive);
   const at = bytes.indexOf('app.start');
-  bytes.write('app.START', at);
-  writeFileSync(archive, bytes);
+  writeFileSync(archive, Buffer.concat([bytes.subarray(0, at), Buffer.from('app.START'), bytes.subarray(at + 9)]));
   const changed = start(copy, join(root, 'changed'));
   started.push(changed);
   await until(() => changed.exitCode !== null || /app\.st/i.test(logOf(join(root, 'changed'))), 10_000);
-  check(at > 0 && changed.exitCode !== null && !logOf(join(root, 'changed')), 'one changed word in its archive, and it does not start', `exit ${changed.exitCode}: ${logOf(join(root, 'changed'))}`);
+  check(at > 0 && changed.exitCode !== null && changed.exitCode !== 0 && !logOf(join(root, 'changed')), 'one changed word in its archive, and it does not start', `exit ${changed.exitCode}: ${logOf(join(root, 'changed'))}`);
 
   stop(changed);
   await wait(500);
 
-  // The folder Electron would otherwise have taken before the archive.
-  renameSync(archive, join(root, 'app.asar'));
+  // With the archive put right, a folder that Electron would otherwise have taken before it.
+  writeFileSync(archive, bytes);
   mkdirSync(join(copy, 'resources', 'app'));
   writeFileSync(join(copy, 'resources', 'app', 'package.json'), '{"name":"other","main":"main.js"}');
   writeFileSync(join(copy, 'resources', 'app', 'main.js'), `require('node:fs').writeFileSync(${JSON.stringify(join(root, 'other.txt'))}, 'ran'); require('electron').app.quit()`);
   const other = start(copy, join(root, 'other'));
   started.push(other);
-  await until(() => other.exitCode !== null || existsSync(join(root, 'other.txt')), 10_000);
-  check(!existsSync(join(root, 'other.txt')), 'nor does a program put in the place of the archive');
+  const own = await until(() => existsSync(join(root, 'other.txt')) || /app\.start/.test(logOf(join(root, 'other'))), 10_000);
+  check(own && !existsSync(join(root, 'other.txt')), 'a program put beside the archive is not taken for the app', `started ${own}, exit ${other.exitCode}`);
 } finally {
   for (const child of started) stop(child);
   if (startsWithWindows() !== wasStarting) {

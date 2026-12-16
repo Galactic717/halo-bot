@@ -75,6 +75,9 @@ test('an installed app takes its helper from beside itself and from nowhere else
     assert.equal(helperPath(resources, true), null);
     writeFileSync(join(resources, 'halo-box.exe'), 'the helper');
     assert.equal(helperPath(resources, true), join(resources, 'halo-box.exe'));
+    Object.assign(process, { resourcesPath: join(resources, 'empty') });
+    assert.equal(helperPath(), null, 'and whoever asks without saying where is asking about this app');
+    Reflect.deleteProperty(process, 'resourcesPath');
     assert.equal(helperPath(undefined, false), join(process.cwd(), 'build', 'halo-box.exe'), 'the source tree still finds what it built');
   } finally {
     process.chdir(was);

@@ -33,11 +33,14 @@ export function spokenAddress(url: URL): string {
  * Asking one of these about a word from a file is searching, and the page that planted the idea never sees it.
  *
  * The search itself and nothing else at that name: anybody can have a script answer at script.google.com,
- * and google.com/amp fetches whatever address it is given.
+ * and google.com/amp fetches whatever address it is given. Google under another country's letters is asked
+ * about like any site: not every one of those names is Google's.
  */
 export function isSearchEngine({ hostname, pathname }: URL): boolean {
-  if (/^(?:(?:www|html|lite)\.)?duckduckgo\.com$|^(?:[a-z-]+\.)*wikipedia\.org$/.test(hostname)) return true;
-  return /^(?:www\.)?(?:google\.(?:com|[a-z]{2}|com?\.[a-z]{2})|bing\.com)$|^search\.brave\.com$/.test(hostname) && /^\/(?:(?:images\/|news\/)?search)?$/.test(pathname);
+  if (/^(?:(?:www|html|lite)\.)?duckduckgo\.com$/.test(hostname)) return /^\/(?:html\/?|lite\/?)?$/.test(pathname);
+  // Its articles. Anybody can edit the rest, and what is typed there is published.
+  if (/^(?:[a-z-]+\.)*wikipedia\.org$/.test(hostname)) return /^\/(?:$|wiki\/)/.test(pathname);
+  return /^(?:www\.)?(?:google\.com(?:\.ua)?|bing\.com)$|^search\.brave\.com$/.test(hostname) && /^\/(?:(?:images\/|news\/)?search)?$/.test(pathname);
 }
 
 /**

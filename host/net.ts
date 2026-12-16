@@ -86,9 +86,10 @@ export async function fetchPage(
   const timeout = AbortSignal.timeout(TIMEOUT_MS);
   const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
   let url = start;
+  let { allowPrivate = false } = opts;
   for (let hop = 0; hop < 6; hop++) {
     if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error(`it leads to ${url.protocol}//, which is not a web page`);
-    if (!opts.allowPrivate && (isPrivateHost(url.hostname) || (await resolvesPrivate(url.hostname)))) {
+    if (!allowPrivate && (isPrivateHost(url.hostname) || (await resolvesPrivate(url.hostname)))) {
       throw new Error(`${hop ? 'it redirects to' : 'it is'} ${url.host}, an address on the user's own network`);
     }
     const res = await fetch(url, { redirect: 'manual', signal, headers: { 'user-agent': opts.userAgent, accept: 'text/html,application/xhtml+xml,application/json,text/plain,*/*;q=0.5' } });
@@ -97,8 +98,10 @@ export async function fetchPage(
       await res.body?.cancel();
       const to = new URL(next, url);
       if (opts.mayFollow && !opts.mayFollow(to, url)) {
-        throw new Error(`it leads on to ${to.host}, which is not on your list of sites. If the job needs that page, open ${to.href} itself and the user will be asked`);
+        throw new Error(`it leads on to ${to.host}, which is not on your list of sites. If the job needs that page, open ${to.href.slice(0, 400)} itself and the user will be asked`);
       }
+      // Leave for one address at home is not leave for its neighbours, nor for coming back from the web.
+      allowPrivate &&= isPrivateHost(url.hostname) && (opts.mayFollow !== undefined || to.host === url.host);
       url = to;
       continue;
     }
