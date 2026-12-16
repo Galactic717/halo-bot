@@ -785,7 +785,7 @@ test('n8n is only offered to a bot once the user has connected one', () => {
     status: 'idle' as const,
     lastActivityAt: 0,
   };
-  const base = { agent, boxDir: 'C:/box', memory: '', teammates: [], routines: [], skills: [], channels: [] };
+  const base = { agent, memory: '', teammates: [], routines: [], skills: [], channels: [] };
 
   assert.ok(!buildSystemPrompt({ ...base, settings: settings() }).includes('# Automation'));
   const connected = buildSystemPrompt({

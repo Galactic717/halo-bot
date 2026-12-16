@@ -1002,7 +1002,6 @@ export class Runner implements RunnerPort {
     return (this.compact(agent) ? buildCompactPrompt : buildSystemPrompt)({
       agent: this.store.getAgent(agent.id) ?? agent,
       settings: this.store.getSettings(),
-      boxDir: this.store.boxDir(agent.id),
       memory: memory.text,
       // By age, not by who was active last: that order changes whenever any bot says anything.
       teammates: this.store.listAgents().sort((a, b) => a.createdAt - b.createdAt),

@@ -7,7 +7,7 @@ import { isPrivateHost, webUrl } from './net.ts';
 import { isLive, shellParts } from './shelltext.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { hostname } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { dirname, isAbsolute, join, normalize as normalizePath, relative, resolve } from 'node:path';
 import type { Agent, ApprovalRequest, AutoReviewRule, Settings } from './types.ts';
 
@@ -479,6 +479,16 @@ export function isInside(root: string, target: string): boolean {
   return rel === '' || (!/^\.\.(?:[\\/]|$)/.test(rel) && !isAbsolute(rel));
 }
 
+/** A path the way a model is told it: the user's own folder has their name in it, and `~` says as much. */
+export function toTilde(path: string): string {
+  return isInside(homedir(), path) ? join('~', relative(homedir(), path)) : path;
+}
+
+/** The folder behind a path from `~`. The gate and the tools both go through this, so both mean the same one. */
+export function fromTilde(path: string): string {
+  return /^\s*~(?:[\\/]|\s*$)/.test(path) ? join(homedir(), path.trim().slice(1)) : path;
+}
+
 /** True when the path sits inside one of the folders the user granted this bot. */
 export function isInsideAllowed(path: string, allowed: string[] | undefined): boolean {
   if (!allowed || allowed.length === 0 || !path) return false;
@@ -682,6 +692,7 @@ export function summarize(toolName: string, args: Record<string, unknown>, boxDi
 
 function describe(toolName: string, args: Record<string, unknown>, boxDir: string): ActionSummary {
   const pick = (k: string): string => (typeof args[k] === 'string' ? (args[k] as string) : '');
+  const onDisk = (k: string) => fromTilde(pick(k));
   const intent = intentOf(toolName);
   switch (toolName) {
     case 'ExternalShell': {
@@ -692,7 +703,7 @@ function describe(toolName: string, args: Record<string, unknown>, boxDir: strin
         // anything on the machine — the rule matched every later command word for word.
         summary: `Run "${firstWords(command)}" on your computer`,
         detail: command,
-        path: pick('cwd'),
+        path: onDisk('cwd'),
         command,
         ...(intent ? { intent } : {}),
       };
@@ -709,11 +720,11 @@ function describe(toolName: string, args: Record<string, unknown>, boxDir: strin
       };
     }
     case 'ExternalRead':
-      return { summary: `Read ${pick('path')} from your computer`, detail: pick('path'), path: pick('path'), ...(intent ? { intent } : {}) };
+      return { summary: `Read ${onDisk('path')} from your computer`, detail: onDisk('path'), path: onDisk('path'), ...(intent ? { intent } : {}) };
     case 'CopyToBox':
-      return { summary: `Copy ${pick('source')} into the box`, detail: pick('source'), path: pick('source'), ...(intent ? { intent } : {}) };
+      return { summary: `Copy ${onDisk('source')} into the box`, detail: onDisk('source'), path: onDisk('source'), ...(intent ? { intent } : {}) };
     case 'CopyFromBox':
-      return { summary: `Write ${pick('destination')} onto your computer`, detail: pick('destination'), path: pick('destination'), ...(intent ? { intent } : {}) };
+      return { summary: `Write ${onDisk('destination')} onto your computer`, detail: onDisk('destination'), path: onDisk('destination'), ...(intent ? { intent } : {}) };
     case 'WebFetch':
     case 'Browser': {
       const what = toolName === 'WebFetch' ? 'fetch' : pick('action') || 'read';
