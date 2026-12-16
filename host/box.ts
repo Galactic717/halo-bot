@@ -24,18 +24,21 @@ import { join } from 'node:path';
  */
 
 /**
- * Where the helper lives: beside the packaged app, or in the build tree during development.
+ * Where the helper lives: beside the installed app, or in the build tree during development.
+ *
+ * An installed app looks in one place. It is started from whatever folder somebody happened to be in, and
+ * a program by this name lying there would be given the job of holding the bots back. Electron sets
+ * `defaultApp` when it runs a source tree; without Electron there is no resources folder at all.
  *
  * No `__dirname`. This file is bundled to CommonJS for Electron and also loaded as an ES module by
  * node when the tests and the probe run it directly, and `__dirname` exists in only one of those —
  * naming it makes node refuse the file outright as ambiguous.
  */
-export function helperPath(resourcesPath?: string): string | null {
-  const candidates = [
-    ...(resourcesPath ? [join(resourcesPath, 'halo-box.exe')] : []),
-    join(process.cwd(), 'build', 'halo-box.exe'),
-    join(process.cwd(), 'native', 'halo-box', 'target', 'release', 'halo-box.exe'),
-  ];
+export function helperPath(resourcesPath?: string, installed = !process.defaultApp): string | null {
+  const candidates =
+    resourcesPath && installed
+      ? [join(resourcesPath, 'halo-box.exe')]
+      : [join(process.cwd(), 'build', 'halo-box.exe'), join(process.cwd(), 'native', 'halo-box', 'target', 'release', 'halo-box.exe')];
   return candidates.find((path) => existsSync(path)) ?? null;
 }
 

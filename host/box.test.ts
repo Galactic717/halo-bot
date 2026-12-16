@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { boxHelper, confineBox, confinementProblem, forgetBox, verifyConfinement } from './box.ts';
+import { boxHelper, confineBox, confinementProblem, forgetBox, helperPath, verifyConfinement } from './box.ts';
 import { botOn } from './fixtures/scripted.ts';
 import { runShell } from './tools.ts';
 
@@ -59,6 +59,26 @@ test('a box command cannot write outside its box', { skip }, async () => {
 test('a box without its helper is reported, so its commands are refused rather than run unconfined', { skip: process.platform !== 'win32' }, () => {
   const box = mkdtempSync(join(tmpdir(), 'halo-box-'));
   assert.match(confinementProblem(box, undefined, null) ?? '', /helper .* missing/);
+});
+
+test('an installed app takes its helper from beside itself and from nowhere else', () => {
+  const resources = mkdtempSync(join(tmpdir(), 'halo-resources-'));
+  const elsewhere = mkdtempSync(join(tmpdir(), 'halo-cwd-'));
+  for (const dir of ['build', join('native', 'halo-box', 'target', 'release')]) {
+    mkdirSync(join(elsewhere, dir), { recursive: true });
+    writeFileSync(join(elsewhere, dir, 'halo-box.exe'), 'not the helper');
+  }
+  const was = process.cwd();
+  process.chdir(elsewhere);
+  try {
+    // Started from a folder that has a program by that name in it, with its own missing: no helper, no commands.
+    assert.equal(helperPath(resources, true), null);
+    writeFileSync(join(resources, 'halo-box.exe'), 'the helper');
+    assert.equal(helperPath(resources, true), join(resources, 'halo-box.exe'));
+    assert.equal(helperPath(undefined, false), join(process.cwd(), 'build', 'halo-box.exe'), 'the source tree still finds what it built');
+  } finally {
+    process.chdir(was);
+  }
 });
 
 test('a box command can still write inside its own box', { skip }, () => {
