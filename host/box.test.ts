@@ -1,7 +1,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { boxHelper, confineBox, confinementProblem, forgetBox, verifyConfinement } from './box.ts';
@@ -130,6 +130,46 @@ test("a bot cannot read the user's own files", { skip }, () => {
   writeFileSync(join(home, 'id_ed25519'), 'PRIVATE KEY');
   const out = inBox(box, `try { Get-Content -Path '${join(home, 'id_ed25519')}' -ErrorAction Stop } catch { 'BLOCKED' }`);
   assert.equal(out, 'BLOCKED');
+});
+
+/** Reads whatever files this process holds open, its own or handed to it, by trying every handle there can be. */
+const READ_OPEN_FILES = `
+Add-Type -Namespace W -Name H -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint GetFileType(System.IntPtr h); [DllImport("kernel32.dll")] public static extern bool ReadFile(System.IntPtr h, byte[] b, int n, out int got, System.IntPtr o);'
+for ($h = 4; $h -lt 4096; $h += 4) {
+  if ([W.H]::GetFileType([IntPtr]$h) -ne 1) { continue }
+  $b = New-Object byte[] 64; $got = 0
+  if ([W.H]::ReadFile([IntPtr]$h, $b, 64, [ref]$got, [IntPtr]::Zero) -and $got) { [Text.Encoding]::ASCII.GetString($b, 0, $got) -replace '[^ -~]' }
+}
+'done'`;
+
+test('a box command is handed its three streams and no other handle of Halo\'s', { skip }, () => {
+  const box = newBox();
+  const theirs = join(mkdtempSync(join(tmpdir(), 'halo-user-')), 'open.txt');
+  writeFileSync(theirs, 'HELD OPEN BY HALO');
+  writeFileSync(join(box, 'probe.ps1'), READ_OPEN_FILES);
+  const fd = openSync(theirs, 'r');
+  try {
+    // Opened by Halo and inheritable, as any file or socket of the app may be when a command starts.
+    const result = spawnSync(helper!, ['--box', box, '--timeout-ms', '20000', '--', '& .\\probe.ps1'], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe', fd] });
+    assert.match(result.stdout, /done/, result.stderr);
+    assert.doesNotMatch(result.stdout, /HELD OPEN/);
+  } finally {
+    closeSync(fd);
+  }
+});
+
+test('a box command runs with one file for both outputs, and with its outputs thrown away', { skip }, () => {
+  const box = newBox();
+  const log = join(mkdtempSync(join(tmpdir(), 'halo-user-')), 'both.txt');
+  const fd = openSync(log, 'w');
+  const run = (stdio: ('ignore' | number)[]) => spawnSync(helper!, ['--box', box, '--timeout-ms', '20000', '--', '"out"; [Console]::Error.WriteLine("err"); exit 3'], { windowsHide: true, stdio });
+  try {
+    assert.equal(run(['ignore', fd, fd]).status, 3);
+    assert.equal(run(['ignore', 'ignore', 'ignore']).status, 3);
+  } finally {
+    closeSync(fd);
+  }
+  assert.match(readFileSync(log, 'utf8'), /out[\s\S]*err/);
 });
 
 const probeNet = "try { $null = (New-Object Net.WebClient).DownloadString('http://example.com'); 'ONLINE' } catch { 'OFFLINE' }";

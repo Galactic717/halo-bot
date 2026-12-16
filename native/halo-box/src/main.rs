@@ -23,6 +23,7 @@
 //!   4. A job object holding the child, with kill-on-close, a process cap and a memory cap.
 //!   5. A window station and desktop of its own, labelled Low, so the child starts in any session
 //!      and cannot see or message the windows on the user's desktop.
+//!   6. Its three standard streams, by an explicit list. No other handle this process holds goes along.
 //!
 //! WHAT IT IS NOT. The browser is a different surface with its own gate; so is `ExternalShell`,
 //! which runs with the user's rights on purpose once they approve it. And a container can still read
@@ -54,6 +55,8 @@ const CREATE_NO_WINDOW: Dword = 0x0800_0000;
 const EXTENDED_STARTUPINFO_PRESENT: Dword = 0x0008_0000;
 const STARTF_USESTDHANDLES: Dword = 0x0000_0100;
 const PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES: usize = 0x0002_0009;
+const PROC_THREAD_ATTRIBUTE_HANDLE_LIST: usize = 0x0002_0002;
+const HANDLE_FLAG_INHERIT: Dword = 1;
 
 const STD_INPUT_HANDLE: Dword = -10i32 as Dword;
 const STD_OUTPUT_HANDLE: Dword = -11i32 as Dword;
@@ -228,6 +231,7 @@ struct AccessAllowedAce {
 extern "system" {
     fn GetStdHandle(which: Dword) -> Handle;
     fn CloseHandle(handle: Handle) -> Bool;
+    fn SetHandleInformation(handle: Handle, mask: Dword, flags: Dword) -> Bool;
     fn CreateJobObjectW(attributes: *mut core::ffi::c_void, name: *const u16) -> Handle;
     fn SetInformationJobObject(job: Handle, class: Dword, info: *mut core::ffi::c_void, len: Dword) -> Bool;
     fn AssignProcessToJobObject(job: Handle, process: Handle) -> Bool;
@@ -829,10 +833,10 @@ fn main() {
         };
 
         let mut size: usize = 0;
-        InitializeProcThreadAttributeList(core::ptr::null_mut(), 1, 0, &mut size);
+        InitializeProcThreadAttributeList(core::ptr::null_mut(), 2, 0, &mut size);
         let mut list = vec![0u8; size];
         let list_ptr = list.as_mut_ptr() as *mut core::ffi::c_void;
-        if InitializeProcThreadAttributeList(list_ptr, 1, 0, &mut size) == FALSE {
+        if InitializeProcThreadAttributeList(list_ptr, 2, 0, &mut size) == FALSE {
             fail("InitializeProcThreadAttributeList");
         }
         if UpdateProcThreadAttribute(
@@ -856,6 +860,35 @@ fn main() {
         startup.startup_info.std_input = GetStdHandle(STD_INPUT_HANDLE);
         startup.startup_info.std_output = GetStdHandle(STD_OUTPUT_HANDLE);
         startup.startup_info.std_error = GetStdHandle(STD_ERROR_HANDLE);
+
+        // Those three and nothing else. Inheriting without a list hands over every inheritable handle in
+        // this process, and it was started by Halo, which hands its own down the same way: a file or a
+        // socket the app had open was then open in the box too, whatever the container may reach itself.
+        let mut streams: Vec<Handle> = Vec::new();
+        for stream in [startup.startup_info.std_input, startup.startup_info.std_output, startup.startup_info.std_error] {
+            if stream.is_null() || stream as isize == -1 || streams.contains(&stream) {
+                continue;
+            }
+            if SetHandleInformation(stream, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) == FALSE {
+                fail("SetHandleInformation(stream)");
+            }
+            streams.push(stream);
+        }
+        // An empty list is not a list; with no streams there is nothing to inherit at all.
+        if !streams.is_empty()
+            && UpdateProcThreadAttribute(
+                list_ptr,
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                streams.as_mut_ptr() as *mut core::ffi::c_void,
+                streams.len() * core::mem::size_of::<Handle>(),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+            ) == FALSE
+        {
+            fail("UpdateProcThreadAttribute(handle list)");
+        }
+
         let mut desktop = private_desktop();
         startup.startup_info.desktop = desktop.as_mut_ptr();
         startup.attribute_list = list_ptr;
@@ -893,7 +926,7 @@ fn main() {
             command_line.as_mut_ptr(),
             core::ptr::null_mut(),
             core::ptr::null_mut(),
-            TRUE,
+            if streams.is_empty() { FALSE } else { TRUE },
             EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | CREATE_NO_WINDOW,
             core::ptr::null_mut(),
             cwd.as_ptr(),
