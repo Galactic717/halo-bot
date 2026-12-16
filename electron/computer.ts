@@ -94,6 +94,10 @@ interface Screen {
   lastUsed: number;
   /** Files the page has handed over since the bot was last told. */
   downloads: string[];
+  /** Addresses the page tried to take the bot to, and was not let, since it was last told. */
+  turnedAway: string[];
+  /** The address bar is loading something for the person, whoever has the wheel. */
+  forPerson: boolean;
 }
 
 /**
@@ -131,6 +135,8 @@ export class Computer implements ComputerPort {
     private window: BaseWindow,
     private boxDirFor: (agentId: string) => string,
     private emit: (event: HaloEvent) => void,
+    /** Whether a page may lead this bot's browser on to another site. `from` is null when nobody knows where it was. */
+    private mayFollow: (agentId: string, to: URL, from: URL | null) => boolean,
   ) {}
 
   private screen(agentId: string): Screen {
@@ -163,6 +169,20 @@ export class Computer implements ComputerPort {
       const here = URL.parse(URL.parse(from)?.origin ?? '');
       return !here || !isPrivateHost(here.hostname);
     };
+    /**
+     * Where a page may take the browser by itself. The gate sees what the bot asks for; a link it presses,
+     * a script and a redirect lead on from there. Frames and pictures are the page's own business, and a
+     * person goes where they like.
+     */
+    const mayLead = (to: string, from = view.webContents.getURL()) => {
+      if (walksHome(to, from)) return false;
+      const there = URL.parse(to);
+      const person = screen.forPerson || this.controlOf(agentId).holder === 'human' || this.teaching?.agentId === agentId;
+      if (person || !there || !/^https?:$/.test(there.protocol) || this.mayFollow(agentId, there, URL.parse(URL.parse(from)?.origin ?? ''))) return true;
+      // A page can try a hundred times a second.
+      if (!screen.turnedAway.includes(to) && screen.turnedAway.length < 5) screen.turnedAway.push(to);
+      return false;
+    };
     // What a page loads for itself counts too: a frame, a picture or a request to the router from a page on the web.
     view.webContents.session.webRequest.onBeforeRequest((details, answer) => {
       const from = details.frame?.top?.origin ?? (details.webContents?.getURL() || details.referrer);
@@ -170,16 +190,16 @@ export class Computer implements ComputerPort {
     });
     view.webContents.setWindowOpenHandler(({ url }) => {
       // A new tab opens in place, and only the web does: a page must not walk the bot into file:.
-      if (webUrl(url) && /^https?:/i.test(url) && !walksHome(url)) void view.webContents.loadURL(url).catch(() => {});
+      if (webUrl(url) && /^https?:/i.test(url) && mayLead(url)) void view.webContents.loadURL(url).catch(() => {});
       return { action: 'deny' };
     });
     view.webContents.on('will-prevent-unload', (event) => event.preventDefault());
     view.webContents.on('will-navigate', (event) => {
-      if (walksHome(event.url)) event.preventDefault();
+      if (!mayLead(event.url)) event.preventDefault();
     });
     // A redirect is how an address on the web becomes one at home after somebody has looked at it.
     view.webContents.on('will-redirect', (event) => {
-      if (event.isMainFrame && walksHome(event.url, asked)) event.preventDefault();
+      if (event.isMainFrame && !mayLead(event.url, asked)) event.preventDefault();
     });
     view.webContents.on('did-start-navigation', (event) => {
       if (event.isMainFrame && !event.isSameDocument) asked = event.url;
@@ -225,7 +245,7 @@ export class Computer implements ComputerPort {
     });
     view.webContents.on('did-navigate-in-page', pageChanged);
     view.webContents.on('page-title-updated', report);
-    const screen: Screen = { view, attached: true, lastUsed: Date.now(), downloads: [] };
+    const screen: Screen = { view, attached: true, lastUsed: Date.now(), downloads: [], turnedAway: [], forPerson: false };
     // Left over from a page that is gone.
     rmSync(this.halfway(agentId), { recursive: true, force: true });
     this.wireDownloads(agentId, view.webContents.session);
@@ -520,7 +540,7 @@ export class Computer implements ComputerPort {
 
   async readPage(agentId: string): Promise<string> {
     const page = await inPage(this.screen(agentId).view.webContents, readText, 14_000);
-    return `# ${page.title}\n${page.url}\n\n${page.text}${page.cut ? `\n[… ${page.cut} more characters]` : ''}\n\n(${page.controls} links and controls; snapshot lists them with refs.)${this.newDownloads(agentId)}`;
+    return `# ${page.title}\n${page.url}\n\n${page.text}${page.cut ? `\n[… ${page.cut} more characters]` : ''}\n\n(${page.controls} links and controls; snapshot lists them with refs.)${this.newsOf(agentId)}`;
   }
 
   /** A picture of the page with every ref drawn on it, for a page that only makes sense to the eye. */
@@ -609,22 +629,36 @@ export class Computer implements ComputerPort {
 
   async navigate(agentId: string, url: string) {
     this.assertBotHasControl(agentId);
-    return this.open(agentId, url);
+    const page = await this.load(agentId, url);
+    return { ...page, note: this.newsOf(agentId) };
   }
 
   /** The address bar, which is the person's whoever has the wheel. */
   async open(agentId: string, url: string) {
+    const screen = this.screen(agentId);
+    screen.forPerson = true;
+    try {
+      return await this.load(agentId, url);
+    } finally {
+      screen.forPerson = false;
+    }
+  }
+
+  private async load(agentId: string, url: string) {
     const target = webUrl(url);
     if (!target) throw new Error(`${url} is not a web address`);
-    const contents = this.screen(agentId).view.webContents;
+    const screen = this.screen(agentId);
+    const contents = screen.view.webContents;
     let status = 0;
+    const turnedAway = screen.turnedAway.length;
     const answered = (_event: unknown, _url: string, code: number) => void (status = code);
     contents.on('did-navigate', answered);
     try {
       await contents.loadURL(target.href).catch((error: unknown) => {
-        // Aborted means another page or a download took its place, which is not a failure.
+        // Aborted means another page or a download took its place, which is not a failure. Turned away at a
+        // redirect is one to Chromium, and to the bot it is the answer.
         const message = String((error as Error).message ?? error);
-        if (!message.includes('ERR_ABORTED')) throw new Error(`${target.host} could not be opened: ${/ERR_[A-Z_]+/.exec(message)?.[0] ?? message}`, { cause: error });
+        if (!message.includes('ERR_ABORTED') && screen.turnedAway.length === turnedAway) throw new Error(`${target.host} could not be opened: ${/ERR_[A-Z_]+/.exec(message)?.[0] ?? message}`, { cause: error });
       });
       // The page can send the bot on to another one by itself, and that one's answer is the one that counts.
       await this.settle(agentId);
@@ -648,7 +682,7 @@ export class Computer implements ComputerPort {
         : { selector: typeof params.selector === 'string' && params.selector ? params.selector : action === 'click' ? text : '' };
     const after = async (what: string) => {
       await this.settle(agentId);
-      return `${what} Now on "${contents.getTitle()}" ${contents.getURL()}${this.newDownloads(agentId)}`;
+      return `${what} Now on "${contents.getTitle()}" ${contents.getURL()}${this.newsOf(agentId)}`;
     };
 
     if (action === 'back') {
@@ -799,9 +833,15 @@ export class Computer implements ComputerPort {
     return join(this.boxDirFor(agentId), '..', 'halfway');
   }
 
-  private newDownloads(agentId: string): string {
-    const done = this.screens.get(agentId)?.downloads.splice(0) ?? [];
-    return done.length ? `\n[Downloaded into your box: ${done.join(', ')}]` : '';
+  /** What happened on the page that the bot did not do itself and has not been told. */
+  private newsOf(agentId: string): string {
+    const screen = this.screens.get(agentId);
+    const done = screen?.downloads.splice(0) ?? [];
+    const led = (screen?.turnedAway.splice(0) ?? []).map((address) => address.slice(0, 400));
+    return (
+      (done.length ? `\n[Downloaded into your box: ${done.join(', ')}]` : '') +
+      (led.length ? `\n[This page leads on to ${led.join(' and ')}, which is not on your list of sites, so it was not opened. If the job needs it, navigate there yourself and the user will be asked.]` : '')
+    );
   }
 
   // ----------------------------------------------------------------- search

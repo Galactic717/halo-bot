@@ -216,6 +216,7 @@ export class Store {
       ...(source.model ? { model: source.model } : {}),
       ...(source.localExecution ? { localExecution: source.localExecution } : {}),
       ...(source.allowedPaths ? { allowedPaths: [...source.allowedPaths] } : {}),
+      ...(source.allowedDomains ? { allowedDomains: [...source.allowedDomains] } : {}),
       ...(source.personaId ? { personaId: source.personaId } : {}),
       ...(source.persona ? { persona: source.persona } : {}),
     });
@@ -242,6 +243,7 @@ export class Store {
       ...(input.model ? { model: input.model } : {}),
       ...(input.localExecution ? { localExecution: input.localExecution } : {}),
       ...(input.allowedPaths?.length ? { allowedPaths: [...input.allowedPaths] } : {}),
+      ...(input.allowedDomains?.length ? { allowedDomains: [...input.allowedDomains] } : {}),
       ...(input.endpoint ? { endpoint: input.endpoint } : {}),
       ...(input.endpointAuth ? { endpointAuth: input.endpointAuth } : {}),
       ...(input.personaId ? { personaId: input.personaId } : {}),

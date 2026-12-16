@@ -65,6 +65,8 @@ export interface ActionSummary {
   tool?: string;
   /** The page a browser action is on. */
   url?: string;
+  /** The address is on a site that is neither on this bot's list nor named by the user. */
+  newSite?: boolean;
   /** What a cited ref resolved to, filled in by the gate from the snapshot this process took. */
   element?: { role: string; name: string };
 }
@@ -107,6 +109,7 @@ export type VerdictSource =
   | 'mode'
   | 'outside_box'
   | 'commit'
+  | 'site'
   | 'review'
   | 'base';
 
@@ -617,6 +620,9 @@ export function decideDetailed(
   }
   const stops = action.intent ? STOPS[action.intent] : undefined;
   if (stops && !rule) return { decision: 'ask', source: 'commit', matched: null, reason: stops };
+  if (action.newSite && !rule) {
+    return { decision: 'ask', source: 'site', matched: null, reason: "This site is not on this bot's list, and you have not named it to the bot." };
+  }
   if (action.outsideBox) {
     return { decision: 'ask', source: 'outside_box', matched: null, reason: 'This reaches out of the box onto your machine.' };
   }

@@ -28,6 +28,11 @@ export interface Agent {
   /** Folders on the user's machine this bot may work in without asking each time. */
   allowedPaths?: string[];
   /**
+   * Sites WebFetch and the browser may open without asking, as host/sites.ts reads them. A site the user
+   * has named to the bot and the search engines need no entry; anywhere else is asked about.
+   */
+  allowedDomains?: string[];
+  /**
    * Lets this bot's shell reach the network. Off by default: whatever a bot reads — a web page, a
    * file, a plugin's reply — cannot be sent anywhere from its shell. The browser is gated separately.
    */
@@ -187,6 +192,8 @@ export interface ApprovalRequest {
   url?: string;
   /** The tool that asked, for a remembered rule about a plugin's tool. */
   tool?: string;
+  /** The site is not on this bot's list. "Always" puts it there. */
+  newSite?: boolean;
 }
 
 /**
@@ -285,7 +292,7 @@ export interface AuditRow {
   summary: string;
   detail: string;
   outcome: 'allowed' | 'refused' | 'failed';
-  /** Where the verdict came from: hardline, rule, dangerous, granted, mode, review, base. */
+  /** Where the verdict came from: hardline, rule, dangerous, granted, mode, site, review, base. */
   source: string;
   /** The rule or pattern that decided it, when one did. */
   matched?: string;

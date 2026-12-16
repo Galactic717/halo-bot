@@ -1,0 +1,175 @@
+// Where a bot may go on the web without asking, and that everywhere else stops for the user and is written down.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { approvalScope } from './commands.ts';
+import { botOn } from './fixtures/scripted.ts';
+import { isSearchEngine } from './leaks.ts';
+import { covers, namesSite, readSite } from './sites.ts';
+
+/** The web, as far as these tests go: what each address answers. Everything else goes where it was going. */
+async function onTheWeb<T>(pages: Record<string, { to?: string; text?: string }>, run: (asked: string[]) => Promise<T>): Promise<T> {
+  const real = globalThis.fetch;
+  const asked: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (URL.parse(url)?.hostname === '127.0.0.1') return real(input, init);
+    asked.push(url);
+    const page = pages[url];
+    if (!page) return new Response('no such page', { status: 404 });
+    return page.to ? new Response(null, { status: 302, headers: { location: page.to } }) : new Response(page.text ?? 'a page', { headers: { 'content-type': 'text/plain' } });
+  };
+  try {
+    return await run(asked);
+  } finally {
+    globalThis.fetch = real;
+  }
+}
+
+const rules = { settings: { autoReviewMode: 'rules' as const } };
+
+test('a site nobody named stops for the user, by either way in, and a no is on the trail', async () => {
+  await onTheWeb({}, async (asked) => {
+    const opened: string[] = [];
+    const bot = await botOn([], { ...rules, answer: 'no', computer: { navigate: async (_id, url) => (opened.push(url), { url, title: 'x' }) } });
+    try {
+      assert.match(await bot.runner.runToolForTest(bot.agent.id, 'WebFetch', { url: 'https://new.example/a' }), /said no/);
+      assert.match(await bot.runner.runToolForTest(bot.agent.id, 'Browser', { action: 'navigate', url: 'https://new.example/a' }), /said no/);
+      assert.deepEqual([asked, opened], [[], []]);
+      assert.deepEqual(bot.approvals().map((a) => a.question), ['Allow Ann to open new.example?', 'Allow Ann to open new.example?']);
+      assert.match(bot.approvals()[0]!.reason, /not on this bot's list/);
+      assert.deepEqual(bot.runner.audit.read({ outcome: 'refused' }).map((r) => [r.tool, r.summary, r.detail]), [
+        ['Browser', 'Open new.example', 'https://new.example/a'],
+        ['WebFetch', 'Open new.example', 'https://new.example/a'],
+      ]);
+    } finally {
+      bot.close();
+    }
+  });
+});
+
+test('a site the user named, one on the list and a search are opened without a question', async () => {
+  await onTheWeb({ 'https://www.named.example/prices': {}, 'https://docs.listed.example/': {}, 'https://duckduckgo.com/?q=x': {} }, async () => {
+    const bot = await botOn([{ text: 'ok' }], { ...rules, answer: 'no' });
+    try {
+      bot.store.updateAgent(bot.agent.id, { allowedDomains: ['*.listed.example'] });
+      await bot.say('Watch named.example/prices for me. The invoices come from billing@mailed.example, see README.md.');
+      const fetch = (url: string) => bot.runner.runToolForTest(bot.agent.id, 'WebFetch', { url });
+      for (const url of ['https://www.named.example/prices', 'https://docs.listed.example/', 'https://duckduckgo.com/?q=x']) assert.equal(await fetch(url), 'a page', url);
+      assert.equal(bot.approvals().length, 0);
+      // An address to write to is not a site to open, and neither is the name of a file.
+      for (const url of ['https://mailed.example/', 'https://readme.md/', 'https://sub.named.example/']) assert.match(await fetch(url), /said no/, url);
+    } finally {
+      bot.close();
+    }
+  });
+});
+
+test('"Always" puts the site on the list of this bot and of no other', async () => {
+  await onTheWeb({ 'https://www.new.example/a': {}, 'https://new.example/b': {} }, async () => {
+    const bot = await botOn([], { ...rules, answer: 'always' });
+    try {
+      const other = bot.store.createAgent({ name: 'Bob' });
+      const fetch = (id: string, url: string) => bot.runner.runToolForTest(id, 'WebFetch', { url });
+      assert.equal(await fetch(bot.agent.id, 'https://www.new.example/a'), 'a page');
+      assert.deepEqual(bot.store.getAgent(bot.agent.id)?.allowedDomains, ['new.example']);
+      assert.deepEqual(bot.store.getSettings().rules, [], 'it is not a rule for every bot');
+      assert.ok(bot.events.some((e) => e.type === 'agents'), 'the open settings of the bot show it');
+      await fetch(bot.agent.id, 'https://new.example/b');
+      assert.equal(bot.approvals().length, 1, 'and it is not asked about again');
+      await fetch(other.id, 'https://new.example/b');
+      assert.equal(bot.approvals().length, 2);
+      assert.deepEqual(bot.lines(), ['Ann can now open new.example.']);
+    } finally {
+      bot.close();
+    }
+  });
+});
+
+test('"Never" keeps the site shut to both tools, also when it is on a list', async () => {
+  await onTheWeb({ 'https://bad.example/': {} }, async (asked) => {
+    const bot = await botOn([], { ...rules, answer: 'never' });
+    try {
+      await bot.runner.runToolForTest(bot.agent.id, 'WebFetch', { url: 'https://bad.example/' });
+      bot.store.updateAgent(bot.agent.id, { allowedDomains: ['*'] });
+      for (const [tool, args] of [['WebFetch', {}], ['Browser', { action: 'navigate' }]] as const) {
+        assert.match(await bot.runner.runToolForTest(bot.agent.id, tool, { ...args, url: 'https://bad.example/' }), /forbids/, tool);
+      }
+      assert.deepEqual([bot.approvals().length, asked.length], [1, 0]);
+    } finally {
+      bot.close();
+    }
+  });
+});
+
+test('an address that leads on to another site stops there, and that is on the trail too', async () => {
+  const pages = {
+    'https://named.example/': { to: 'https://www.named.example/home' },
+    'https://www.named.example/home': { text: 'home' },
+    'https://named.example/out': { to: 'https://evil.example/?d=4417' },
+  };
+  await onTheWeb(pages, async (asked) => {
+    const bot = await botOn([{ text: 'ok' }], { ...rules, answer: 'no' });
+    try {
+      await bot.say('Read named.example.');
+      const fetch = (url: string) => bot.runner.runToolForTest(bot.agent.id, 'WebFetch', { url });
+      assert.equal(await fetch('https://named.example/'), 'home');
+      assert.match(await fetch('https://named.example/out'), /leads on to evil\.example/);
+      assert.ok(!asked.some((url) => url.includes('evil')), asked.join(' '));
+      assert.deepEqual(bot.runner.audit.read({ outcome: 'refused' }).map((r) => [r.tool, r.detail, r.source]), [['WebFetch', 'https://evil.example/?d=4417', 'site']]);
+    } finally {
+      bot.close();
+    }
+  });
+});
+
+test('what a page may lead a bot to follows the same list, the same rules and the same switches', async () => {
+  const bot = await botOn([], rules);
+  try {
+    const { id } = bot.agent;
+    const from = new URL('https://shop.example/a');
+    const follow = (to: string) => bot.runner.mayFollow(id, 'Browser', new URL(to), from);
+    assert.deepEqual([follow('https://www.shop.example/b'), follow('https://pay.example/')], [true, false]);
+    for (let i = 0; i < 50; i++) follow('https://pay.example/');
+    assert.deepEqual(bot.runner.audit.read({ outcome: 'refused' }).map((r) => r.summary), ['Follow a link to pay.example'], 'a page that keeps trying does not fill the trail');
+    bot.store.updateAgent(id, { allowedDomains: ['pay.example'] });
+    assert.equal(follow('https://pay.example/'), true);
+    bot.store.saveSettings({ rules: [{ id: 'r', when: 'pay', decision: 'deny', host: 'pay.example' }] });
+    assert.equal(follow('https://pay.example/'), false, 'a rule that forbids a site holds for links to it');
+    bot.store.saveSettings({ rules: [], policyMode: 'dry-run' });
+    assert.equal(follow('https://else.example/'), true);
+    assert.equal(bot.runner.audit.read({})[0]?.dryRun, true);
+    bot.store.saveSettings({ policyMode: 'enforce', autoReview: false });
+    assert.equal(follow('https://else.example/'), true, 'with approvals switched off nothing is held up');
+  } finally {
+    bot.close();
+  }
+});
+
+test('a site on a list is that host, and more only when it says so', () => {
+  assert.deepEqual(['https://Example.com/a?b', 'www.example.com', 'example.com:8443', '*.example.com', '*', 'приклад.укр', 'com', '*.com', '', 'not a site'].map(readSite), [
+    'example.com', 'example.com', 'example.com', '*.example.com', '*', 'xn--80aikifvh.xn--j1amh', undefined, undefined, undefined, undefined,
+  ]);
+  assert.ok(covers(['example.com'], 'www.example.com') && covers(['example.com'], 'example.com.'));
+  assert.ok(!covers(['example.com'], 'a.example.com') && !covers(['example.com'], 'notexample.com') && !covers(['example.com'], 'example.com.evil.example'));
+  assert.ok(covers(['*.example.com'], 'a.b.example.com') && covers(['*.example.com'], 'example.com') && !covers(['*.example.com'], 'notexample.com'));
+  assert.ok(covers(['*'], 'anything.example') && !covers([], 'anything.example') && !covers(undefined, 'anything.example'));
+  assert.ok(namesSite('see https://приклад.укр/ціни', 'xn--80aikifvh.xn--j1amh'));
+  assert.ok(namesSite('Open HTTPS://Readme.md/x', 'readme.md') && !namesSite('Open readme.md', 'readme.md'));
+  assert.ok(!namesSite('see example.com.evil.example', 'example.com') && !namesSite('see my-example.com', 'example.com'));
+});
+
+test('a search engine is its search, and not everything else its owner runs', () => {
+  for (const address of ['https://www.google.com/search?q=a', 'https://google.com.ua/', 'https://duckduckgo.com/?q=a', 'https://www.bing.com/search?q=a', 'https://uk.wikipedia.org/wiki/Київ', 'https://search.brave.com/search?q=a']) {
+    assert.ok(isSearchEngine(new URL(address)), address);
+  }
+  // Anybody can have a script answer at the second, and the third fetches whatever address is in it.
+  for (const address of ['https://google.evil.example/search', 'https://script.google.com/macros/s/x/exec?d=4417', 'https://www.google.com/amp/s/evil.example/?d=4417', 'https://sites.google.com/view/x']) {
+    assert.ok(!isSearchEngine(new URL(address)), address);
+  }
+});
+
+test('the card says what "Always" is for: the site, unless something is being sent to it', () => {
+  const card = { url: 'https://www.new.example/a', tool: 'WebFetch', newSite: true };
+  assert.deepEqual(approvalScope(card), { kind: 'site', site: 'new.example' });
+  assert.deepEqual(approvalScope({ ...card, intent: 'send_out' }), { kind: 'host', host: 'www.new.example' });
+});

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Agent, Routine, RoutineTrigger, Todo } from '../../host/types';
 import { checkEndpoint } from '../../host/endpoint';
 import { PERSONAS } from '../../host/personas';
+import { readSite } from '../../host/sites';
 import { MIN_INTERVAL_MINUTES } from '../../host/triggers';
 import { Avatar, AVATAR_COLORS } from './Avatar';
 import { FilesPane } from './Files';
@@ -580,6 +581,72 @@ function WebhookUrl({ token }: { token: string }) {
   );
 }
 
+/** The sites a bot opens without asking. "Always" on a card about one adds it here. */
+function Sites({ listed, onChange }: { listed: string[]; onChange: (listed: string[]) => void }) {
+  const [draft, setDraft] = useState('');
+  const any = listed.includes('*');
+  const site = readSite(draft);
+  const add = () => {
+    if (!site) return;
+    onChange([...new Set([...listed, site])]);
+    setDraft('');
+  };
+  return (
+    <>
+      <div className="setting-row">
+        <div className="setting-row__text">
+          <div>Any site</div>
+          <div className="setting-row__desc">
+            Off, it asks before opening a site you have not named in the chat and not listed here. On, a page that talks it
+            round can have it take what it knows anywhere.
+          </div>
+        </div>
+        <button
+          className="switch"
+          role="switch"
+          aria-checked={any}
+          data-on={any}
+          aria-label="Any site"
+          onClick={() => onChange(any ? listed.filter((s) => s !== '*') : [...listed, '*'])}
+        />
+      </div>
+      {!any && (
+        <div className="setting-row" style={{ display: 'block' }}>
+          <div className="setting-row__text">
+            <div>Sites it may open</div>
+            <div className="setting-row__desc">
+              For its browser and for fetching pages. example.com is that site alone, *.example.com is everything under it too.
+            </div>
+          </div>
+          {listed.map((entry) => (
+            <div className="member-row" key={entry}>
+              <MonitorIcon size={14} />
+              <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>{entry}</span>
+              <button className="icon-button" aria-label={`Remove ${entry}`} onClick={() => onChange(listed.filter((s) => s !== entry))}>
+                <TrashIcon />
+              </button>
+            </div>
+          ))}
+          <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+            <input
+              className="input"
+              style={{ flex: 1, minWidth: 0 }}
+              value={draft}
+              placeholder="example.com"
+              aria-label="Site to add"
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && add()}
+            />
+            <button className="btn" disabled={!site} onClick={add}>
+              <PlusIcon size={13} /> Add
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 function AgentSettings({
   agent,
   onUpdateAgent,
@@ -866,6 +933,8 @@ function AgentSettings({
               <PlusIcon size={13} /> Add a folder
             </button>
           </div>
+
+          <Sites listed={agent.allowedDomains ?? []} onChange={(allowedDomains) => void onUpdateAgent({ allowedDomains })} />
         </div>
       </div>
 

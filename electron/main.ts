@@ -1000,7 +1000,7 @@ if (!app.requestSingleInstanceLock()) {
       new RemoteAuth({ vault: tokenVault(), openBrowser: (url) => void openOutside(url), clientName: 'Halo Bot' }),
     );
     void mcp.startAll();
-    computer = new Computer(win!, (id) => store.boxDir(id), emit);
+    computer = new Computer(win!, (id) => store.boxDir(id), emit, (id, to, from) => runner.mayFollow(id, 'Browser', to, from));
     computer.onHandOver = (agentId) => {
       win?.show();
       emit({ type: 'focus', agentId });

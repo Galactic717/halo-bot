@@ -266,6 +266,7 @@ test('an address on the user\'s own machine, or one that carries data out, stops
   bot.store.appendMessage({ id: 'u1', agentId: bot.agent.id, role: 'user', text: 'look at 127.0.0.1:1/x for me', createdAt: 1 });
   assert.doesNotMatch(await fetch('http://127.0.0.1:1/x'), /said no/);
   // The same long address, once the user has given it, is just an address.
+  bot.store.appendMessage({ id: 'u2', agentId: bot.agent.id, role: 'user', text: `open ${leak}`, createdAt: 2 });
   bot.store.appendLlm(bot.agent.id, { role: 'user', content: `open ${leak}` });
   assert.doesNotMatch(await fetch(leak), /said no/);
   bot.close();
@@ -401,8 +402,9 @@ test('a bot that keeps failing is told that "it is not there" is an answer', asy
     computer: { navigate: async (_id, url) => ({ url, title: 'Not found', status: 404 }) },
   });
   try {
-    await bot.say('Open the Q3 report.');
+    await bot.say('Open the Q3 report on shop.example.');
     const results = bot.model.requests.at(-1)!.messages.filter((m) => m.role === 'tool').map((m) => m.content);
+    assert.equal(bot.approvals().length, 0);
     assert.match(results[0]!, /answered 404: there is no such page/);
     assert.deepEqual(results.map((r) => /that is the answer/.test(r)), [false, false, false, true]);
   } finally {
@@ -415,7 +417,7 @@ test('and one that will not hear it is stopped, and says how far it got', async 
   steps.splice(8, 0, { text: 'None of the eight addresses I tried has the report.' } as never);
   const bot = await botOn(steps, { computer: { navigate: async (_id, url) => ({ url, title: 'Not found', status: 404 }) } });
   try {
-    await bot.say('Open the Q3 report.');
+    await bot.say('Open the Q3 report on shop.example.');
     assert.deepEqual(bot.told(), ['None of the eight addresses I tried has the report.']);
     assert.equal(bot.model.requests.length, 9);
   } finally {

@@ -64,7 +64,7 @@ sure where something lives, say so rather than describing a plausible-looking pa
 - **Usage** shows tokens, calls and time, broken down per bot.
 - **Per-bot settings** are not in the global Settings: open the details pane from the bot's name in the
   chat header, then the gear. That pane carries the bot's avatar, name, title, description, its own
-  execution rule, the folders it may use freely, and its own model.
+  execution rule, the folders it may use freely, the sites it may open without asking, and its own model.
 - **Routines** live in the same details pane, under the live preview of the bot's browser.
 - **Plugins** is the row at the bottom of the sidebar: a marketplace of MCP servers, plus "your own
   servers" for any stdio server the user adds by command.

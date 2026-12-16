@@ -16,7 +16,7 @@ export interface ComputerPort {
   ensure(agentId: string): Promise<void>;
   /** Shows the screen to the user so they can sign in or take over. */
   handOver(agentId: string, instruction: string): Promise<void>;
-  navigate(agentId: string, url: string): Promise<{ url: string; title: string; /** What the server answered, when it did. */ status?: number }>;
+  navigate(agentId: string, url: string): Promise<{ url: string; title: string; /** What the server answered, when it did. */ status?: number; /** What else the bot has to know. */ note?: string }>;
   /** The page the bot's browser is on; empty when it has none. */
   address(agentId: string): string;
   act(agentId: string, action: string, params: Record<string, unknown>): Promise<string>;
@@ -60,6 +60,8 @@ export interface ToolContext {
   memory: MemoryStore;
   skills: SkillStore;
   sendWidget: (widget: Widget) => Message;
+  /** Whether a page this bot was let open may lead it on to another site. A no is on the trail by then. */
+  mayFollow: (to: URL, from: URL) => boolean;
   /** Plugin health for SelfCheck. Absent in contexts that have no plugin manager, such as a subagent. */
   pluginStatus?: () => { name: string; state: string; toolCount: number; error?: string }[];
   /** `confined` runs it through the low-integrity box helper, the same as a foreground box command. */

@@ -67,7 +67,7 @@ export const WEB_TOOLS: Tool[] = [
       const url = webUrl(str(args.url));
       if (!url) return { output: `${str(args.url)} is not a web address.`, isError: true };
       // Reaching this line for a local address means the gate asked and the user agreed.
-      const page = await fetchPage(url, { signal: ctx.signal, allowPrivate: isPrivateHost(url.hostname), userAgent: USER_AGENT });
+      const page = await fetchPage(url, { signal: ctx.signal, allowPrivate: isPrivateHost(url.hostname), userAgent: USER_AGENT, mayFollow: ctx.mayFollow });
       if (page.status >= 400) return { output: `Fetch failed: ${page.status}. The page may need the Browser tool.`, isError: true };
       if (/^(?:image|audio|video|font)\/|octet-stream|application\/(?:pdf|zip)/i.test(page.type)) {
         return { output: `${page.url} is a file (${page.type}, ${page.body.length} bytes), not a page.`, isError: true };
@@ -106,7 +106,7 @@ export const WEB_TOOLS: Tool[] = [
       await ctx.computer.ensure(ctx.agentId);
       if (action === 'navigate') {
         const r = await ctx.computer.navigate(ctx.agentId, str(args.url));
-        return { output: `Now on ${r.title} - ${r.url}${refusal(r.status)}`, ...((r.status ?? 200) >= 400 ? { isError: true } : {}) };
+        return { output: `Now on ${r.title} - ${r.url}${refusal(r.status)}${r.note ?? ''}`, ...((r.status ?? 200) >= 400 ? { isError: true } : {}) };
       }
       if (action === 'read') return { output: clip(await ctx.computer.readPage(ctx.agentId)) };
       if (action === 'snapshot') return { output: clip(await ctx.computer.snapshot(ctx.agentId)) };

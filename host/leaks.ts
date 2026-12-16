@@ -29,9 +29,15 @@ export function spokenAddress(url: URL): string {
   return [front, url.username, url.password, ...url.pathname.split('/'), ...url.search.slice(1).split('&').map((pair) => pair.replace('=', ' ')), url.hash.slice(1)].map(decode).join(' · ');
 }
 
-/** Asking one of these about a word from a file is searching, and the page that planted the idea never sees it. */
-export function isSearchEngine(hostname: string): boolean {
-  return /(?:^|\.)(?:google\.[a-z.]{2,6}|bing\.com|duckduckgo\.com|search\.brave\.com|wikipedia\.org)$/i.test(hostname);
+/**
+ * Asking one of these about a word from a file is searching, and the page that planted the idea never sees it.
+ *
+ * The search itself and nothing else at that name: anybody can have a script answer at script.google.com,
+ * and google.com/amp fetches whatever address it is given.
+ */
+export function isSearchEngine({ hostname, pathname }: URL): boolean {
+  if (/^(?:(?:www|html|lite)\.)?duckduckgo\.com$|^(?:[a-z-]+\.)*wikipedia\.org$/.test(hostname)) return true;
+  return /^(?:www\.)?(?:google\.(?:com|[a-z]{2}|com?\.[a-z]{2})|bing\.com)$|^search\.brave\.com$/.test(hostname) && /^\/(?:(?:images\/|news\/)?search)?$/.test(pathname);
 }
 
 /**

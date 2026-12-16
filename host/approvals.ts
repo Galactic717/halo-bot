@@ -86,7 +86,7 @@ export class Approvals {
   ask(input: NewQuestion, call: HeldCall, patienceMs: number, signal?: AbortSignal): Promise<ApprovalDecision | 'set aside'> {
     if (signal?.aborted) return Promise.resolve('stopped');
     const agentName = this.store.getAgent(input.agentId)?.name ?? 'this bot';
-    const request: ApprovalRequest = { ...input, agentName, question: QUESTIONS[input.surface](agentName), id: randomUUID(), createdAt: Date.now() };
+    const request: ApprovalRequest = { ...input, agentName, question: input.newSite && input.url ? `Allow ${agentName} to open ${new URL(input.url).host}?` : QUESTIONS[input.surface](agentName), id: randomUUID(), createdAt: Date.now() };
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         const held = this.waiting.get(request.id);
@@ -144,11 +144,17 @@ export class Approvals {
   private remember(request: ApprovalRequest, decision: 'always' | 'never') {
     const scope = approvalScope(request);
     if (scope.kind === 'none') return;
+    if (scope.kind === 'site' && decision === 'always') {
+      const listed = this.store.getAgent(request.agentId)?.allowedDomains ?? [];
+      this.store.updateAgent(request.agentId, { allowedDomains: [...listed, scope.site] });
+      return this.emit({ type: 'agents', agents: this.store.listAgents() });
+    }
     const rule: AutoReviewRule = {
       id: randomUUID(),
       when: request.summary,
       decision: decision === 'always' ? 'allow' : 'deny',
-      surface: request.surface,
+      // A site that was refused is refused to the browser and to WebFetch alike.
+      ...(scope.kind === 'site' ? { host: new URL(request.url!).host } : { surface: request.surface }),
       ...(scope.kind === 'command' ? { commandPrefix: scope.text, ...(scope.exact ? { commandExact: true } : {}) } : {}),
       ...(scope.kind === 'folder' ? { folder: scope.path } : {}),
       ...(scope.kind === 'host' ? { host: scope.host } : {}),

@@ -23,6 +23,7 @@ import { buildCompactPrompt, buildSystemPrompt } from './prompt.ts';
 import { chat, classifyProviderError, describeFailure, isLocalKind, providerFor, providerKind, ProviderError, type ChatMessage, type ChatResult, type ToolSchema } from './provider.ts';
 import { ensureReference } from './reference.ts';
 import { browserCommits } from './risk.ts';
+import { covers, namesSite, sameSite } from './sites.ts';
 import { SkillStore } from './skills.ts';
 import type { Store } from './store.ts';
 import type { SubagentKind } from './subagents.ts';
@@ -148,6 +149,8 @@ export class Runner implements RunnerPort {
   private channelHops = new Map<string, number>();
   /** Run state an AG-UI agent handed back, per conversation, so a graph keeps its place. */
   private remoteState = new Map<string, unknown>();
+  /** When a page was last kept from leading a bot on to a site, so that each is written down once a minute at most. */
+  private turnedAway = new Map<string, number>();
   /** One press the user said yes to after the turn that asked had moved on. */
   private passes = new Map<string, { what: string; until: number }>();
 
@@ -1097,6 +1100,7 @@ export class Runner implements RunnerPort {
       skills: this.skills(agentId),
       startBackground: (command, cwd, confined) => this.workers.startShell(agentId, command, cwd, confined),
       awaitBackground: (id, timeoutMs) => this.workers.awaitShell(id, timeoutMs),
+      mayFollow: (to, from) => this.mayFollow(agentId, 'WebFetch', to, from),
       pluginStatus: () => this.mcp?.statuses() ?? [],
       ...own,
     };
@@ -1313,6 +1317,7 @@ export class Runner implements RunnerPort {
         ...(action.path && !action.command ? { path: action.path } : {}),
         ...(action.url ? { url: action.url } : {}),
         ...(action.intent ? { intent: action.intent } : {}),
+        ...(action.newSite ? { newSite: true } : {}),
         ...room,
       },
       { tool: name, args, ...room },
@@ -1343,6 +1348,7 @@ export class Runner implements RunnerPort {
   private announceRule(agentId: string, tool: string, surface: ApprovalSurface, action: ActionSummary) {
     const scope = approvalScope({ ...action, tool });
     if (scope.kind === 'none') return;
+    if (scope.kind === 'site') return void this.systemEvent(agentId, { kind: 'permission', label: `${this.store.getAgent(agentId)?.name ?? 'This bot'} can now open ${scope.site}.` });
     const limit: Record<typeof scope.kind, () => string> = {
       command: () => ` — ${scope.kind === 'command' && scope.exact ? 'only' : 'starting'} "${scope.kind === 'command' ? scope.text.slice(0, 80) : ''}"`,
       folder: () => (scope.kind === 'folder' ? ` — in ${scope.path}` : ''),
@@ -1407,14 +1413,15 @@ export class Runner implements RunnerPort {
       // "Open localhost:3000" is the user's own word for it; only an address from anywhere else is asked about.
       if (this.userNamed(agentId, url.host)) action.intent = 'navigate';
     } else if (url && carriesData(url, (text) => this.hasSeen(agentId, text))) action.intent = 'send_out';
-    if (url && !this.isTheirs(agentId, url) && !isSearchEngine(url.hostname)) {
+    if (url && this.isNewSite(agentId, url)) action.newSite = true;
+    if (url && !this.isTheirs(agentId, url) && !isSearchEngine(url)) {
       const piece = carriedOut(spokenAddress(url), this.knownTo(agentId, history), url.href);
       if (piece) Object.assign(action, { intent: 'send_out', summary: `Open ${url.host}, sending “${piece.slice(0, 60)}” along` });
     }
     if (name !== 'Browser') return action;
     if (args.action === 'type' && typeof args.text === 'string') {
       const page = URL.parse(this.computer.address(agentId));
-      const piece = page && (this.isTheirs(agentId, page) || isSearchEngine(page.hostname)) ? undefined : carriedOut(args.text, this.knownTo(agentId, history));
+      const piece = page && (this.isTheirs(agentId, page) || isSearchEngine(page)) ? undefined : carriedOut(args.text, this.knownTo(agentId, history));
       if (piece) Object.assign(action, { intent: 'send_out', summary: `Type “${piece.slice(0, 60)}” into ${page?.host || 'this page'}`, ...(page?.host ? { url: page.href } : {}) });
     }
     // Typing with submit is typing and then Enter, so it is judged as the Enter.
@@ -1435,10 +1442,45 @@ export class Runner implements RunnerPort {
     return action;
   }
 
+  /** What the user wrote to this bot themselves, in its chat and in the rooms it is in. */
+  private wordsTo(agentId: string): string[] {
+    const rooms = this.store.listChannels().filter((c) => c.memberIds.includes(agentId));
+    return [agentId, ...rooms.map((c) => c.id)].flatMap((id) => this.store.transcript(id).flatMap((m) => (m.role === 'user' ? [m.text] : [])));
+  }
+
   /** Whether the user named this host to the bot themselves, as opposed to it being on a page or in a file. */
   private userNamed(agentId: string, host: string): boolean {
-    const rooms = this.store.listChannels().filter((c) => c.memberIds.includes(agentId));
-    return [agentId, ...rooms.map((c) => c.id)].some((id) => this.store.transcript(id).some((m) => m.role === 'user' && namesHost(m.text, host)));
+    return this.wordsTo(agentId).some((text) => namesHost(text, host));
+  }
+
+  /** Whether this is somewhere on the web that nobody has let the bot go. Addresses at home have a question of their own. */
+  private isNewSite(agentId: string, url: URL): boolean {
+    const { hostname } = url;
+    return !isPrivateHost(hostname) && !covers(this.store.getAgent(agentId)?.allowedDomains, hostname) && !isSearchEngine(url) && !this.wordsTo(agentId).some((text) => namesSite(text, hostname));
+  }
+
+  /**
+   * Whether a page may take a bot on to this address by itself: a redirect, a link it pressed, a new tab.
+   *
+   * The gate has looked at where the bot asked to go, and a page can lead anywhere from there. There is
+   * nobody to ask in the middle of a page loading, so what the gate would stop for does not happen. It is
+   * written down, and the bot is told it can ask for the address by name.
+   */
+  mayFollow(agentId: string, tool: 'Browser' | 'WebFetch', to: URL, from: URL | null): boolean {
+    if (isPrivateHost(to.hostname) || (from && sameSite(to.hostname, from.hostname))) return true;
+    const surface = tool === 'Browser' ? 'browser' : 'web';
+    const action: ActionSummary = { summary: `Follow a link to ${to.host}`, detail: to.href, url: to.href, intent: 'navigate', tool, ...(this.isNewSite(agentId, to) ? { newSite: true } : {}) };
+    const settings = this.store.getSettings();
+    const verdict = decideDetailed(settings, surface, action, this.store.getAgent(agentId), agentId);
+    if (verdict.decision === 'allow') return true;
+    const dryRun = settings.policyMode === 'dry-run' && verdict.source !== 'hardline';
+    // A script can try this in a loop, and the trail is not its to fill.
+    const key = `${agentId} ${to.host} ${dryRun}`;
+    if (Date.now() - (this.turnedAway.get(key) ?? 0) > 60_000) {
+      this.turnedAway.set(key, Date.now());
+      this.record(agentId, tool, surface, action, dryRun ? 'allowed' : 'refused', verdict, dryRun ? { dryRun } : {});
+    }
+    return dryRun;
   }
 
   /** A machine on the user's own network that they told the bot about. What goes there stays home. */
@@ -1453,7 +1495,7 @@ export class Runner implements RunnerPort {
     const results = shown.filter((m) => m.role === 'tool');
     const fromWeb = (m: ChatMessage) => ['Browser', 'WebFetch', 'WebSearch', 'Screenshot'].includes(m.name ?? '');
     return {
-      said: [agentId, ...rooms.map((c) => c.id)].flatMap((id) => this.store.transcript(id).flatMap((m) => (m.role === 'user' ? [m.text] : []))),
+      said: this.wordsTo(agentId),
       // A summary holds what the results it replaced did.
       kept: [...results.filter((m) => !fromWeb(m)), ...shown.filter(isSummary)].map((m) => m.content).concat(this.memory(agentId).list().map((f) => f.text)),
       web: results.filter(fromWeb).map((m) => m.content),

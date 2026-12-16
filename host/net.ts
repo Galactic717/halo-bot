@@ -77,8 +77,12 @@ export interface Fetched {
  * The gate looked at the address it was given. A redirect, or a public name that resolves to a local
  * address, would take the request to the router or a database on the user's machine after that look,
  * so each hop is looked at again. An address the user has allowed on purpose is fetched as it is.
+ * `mayFollow` says whether one site may lead on to another.
  */
-export async function fetchPage(start: URL, opts: { signal?: AbortSignal; allowPrivate?: boolean; userAgent: string }): Promise<Fetched> {
+export async function fetchPage(
+  start: URL,
+  opts: { signal?: AbortSignal; allowPrivate?: boolean; userAgent: string; mayFollow?: (to: URL, from: URL) => boolean },
+): Promise<Fetched> {
   const timeout = AbortSignal.timeout(TIMEOUT_MS);
   const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
   let url = start;
@@ -91,7 +95,11 @@ export async function fetchPage(start: URL, opts: { signal?: AbortSignal; allowP
     const next = res.headers.get('location');
     if (res.status >= 300 && res.status < 400 && next) {
       await res.body?.cancel();
-      url = new URL(next, url);
+      const to = new URL(next, url);
+      if (opts.mayFollow && !opts.mayFollow(to, url)) {
+        throw new Error(`it leads on to ${to.host}, which is not on your list of sites. If the job needs that page, open ${to.href} itself and the user will be asked`);
+      }
+      url = to;
       continue;
     }
     return { status: res.status, url: url.href, type: res.headers.get('content-type') ?? '', body: await readCapped(res) };
