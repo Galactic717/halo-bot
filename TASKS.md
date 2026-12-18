@@ -28,7 +28,7 @@ proof: [docs/WORK_2026_12_16.md](docs/WORK_2026_12_16.md). `npm run verify:packa
 Left open by it:
 
 - [ ] On Node 22.18 the tests of turns never finished in CI (PR #19, twice). `engines` says 24 until somebody with a Node 22 finds why
-- [ ] The package check in CI first runs on PR #19
+- [x] The package check in CI: green on a clean runner, PR #19
 - [ ] "Five pages to one table" comes out right 7 times in 9, before this and after it. When it fails the bot has used up its steps, or joined its pages with Export-Csv, which puts quotes round everything
 - [ ] `namesHost` still finds an address at home inside another link (`?u=http://localhost:8080`); `namesSite` no longer does for the web
 - [x] The account's name went to the model in the paths of screenshots, pictures, SelfCheck, commands and refusals
