@@ -243,11 +243,11 @@ bot with its chat, memory, skills and box. Keys and sign-ins are sealed with the
 
 | Command | What it checks |
 |---|---|
-| `npm test` | 328 tests on Node's own runner: the gate, the box against the real kernel, turns against a scripted model, plugins and Telegram against stand-in servers |
+| `npm test` | 330 tests on Node's own runner: the gate, the box against the real kernel, turns against a scripted model, plugins and Telegram against stand-in servers |
 | `npm run verify` | the whole loop against a scripted model, the floor with every switch turned the wrong way, one real job over both tool protocols |
 | `npm run verify:browser` | the real browser against pages built to be awkward |
 | `npm run verify:package` | the packaged app: what is in it, whose licences go with it, and that a copy with one changed word does not start |
-| `npm run verify:install` | the installer on this computer: install an older version, make a bot, install the newer one over it, find the bot, uninstall |
+| `npm run verify:install -- <older Setup.exe> <newer Setup.exe>` | the installer on this computer: install an older version, make a bot, install the newer one over it, find the bot, uninstall |
 | `node scripts/job.mts` | real jobs against a live model |
 
 A scripted model, because asking a real one to wipe a disk tests whether that model is willing. What has

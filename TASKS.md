@@ -35,14 +35,16 @@ Left open by it:
 
 ## Stage 1, as the owner wants it
 
-Halo is built for its owner, not for sale (16 December): no signing, no store, no outside users, no telemetry.
-What is left of stage 1 of the audit is that the installer works and an update keeps the bots. How:
+Halo is built for its owner, not for sale: his decision on 16 December, no signing, no store, no outside users, no
+telemetry. What is left of stage 1 of the audit is that the installer works, an update keeps the bots and the log
+does not name the account. How:
 [docs/WORK_2026_12_18.md](docs/WORK_2026_12_18.md).
 
 - [x] The installer, an update over an older version and the uninstaller had never been run: `npm run verify:install`
 - [x] Uninstalling left a 120 MB copy of the installer in the local app data
 - [x] The log wrote the user's folder, and with it the account's name, into every error with a path in it
-- [ ] The installer on a clean Windows. Windows Sandbox is off on this PC
+- [x] Every box confined in a test, and the probe of every copy `verify:package` started, left a profile in Windows
+- [ ] The 253 profiles already on this PC from earlier runs: the owner decides whether they go
 
 ## Known and left
 
