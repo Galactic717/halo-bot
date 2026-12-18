@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { boxHelper } from './box.ts';
@@ -106,7 +106,8 @@ test('a folder named in 8.3 form is found in its full form too, as PowerShell pr
   const was = process.env.USERPROFILE;
   process.env.USERPROFILE = short;
   try {
-    assert.equal(unnamed(`Directory: ${long}\\Documents`), 'Directory: ~\\Documents');
+    // In full, every step of it, as PowerShell prints it; the temp folder above may be in 8.3 form itself.
+    assert.equal(unnamed(`Directory: ${realpathSync.native(long)}\\Documents`), 'Directory: ~\\Documents');
   } finally {
     process.env.USERPROFILE = was;
     rmSync(join(long, '..'), { recursive: true, force: true });
