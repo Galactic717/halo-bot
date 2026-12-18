@@ -13,9 +13,12 @@ export function unnamed(text: string, box?: string): string {
   const spellings = (dir: string) => [dir, ...(() => { try { return [realpathSync.native(dir)]; } catch { return []; } })()];
   const own = box ? spellings(box) : [];
   const escape = (step: string) => step.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Each letter as it is or as an address encodes it. Encoders differ: Node writes `~` as %7E, encodeURIComponent does not.
+  const anyForm = (step: string) =>
+    [...step].map((ch) => `(?:${escape(ch)}|${[...new TextEncoder().encode(ch)].map((b) => `%${b.toString(16).padStart(2, '0')}`).join('')})`).join('');
   let out = text;
   for (const [folder, short] of [...own.map((dir) => [dir, '.'] as const), ...spellings(homedir()).map((dir) => [dir, '~'] as const)]) {
-    const steps = folder.replace(/[\\/]+$/, '').split(/[\\/]+/).map((step) => `(?:${escape(step)}|${escape(encodeURIComponent(step))})`);
+    const steps = folder.replace(/[\\/]+$/, '').split(/[\\/]+/).map(anyForm);
     out = out.replace(new RegExp(`${steps.join(String.raw`(?:\\{1,4}|/|%5c|%2f)`)}(?![\\p{L}\\p{N}_-])`, 'giu'), short);
   }
   const { USERDOMAIN: domain, USERNAME: user } = process.env;

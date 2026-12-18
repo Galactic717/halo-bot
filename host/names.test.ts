@@ -155,6 +155,10 @@ test('a folder is found as a file address spells it, with spaces and letters of 
   process.env.USERPROFILE = 'C:\\Users\\Зоряна Тестова';
   try {
     assert.equal(unnamed(pathToFileURL('C:\\Users\\Зоряна Тестова\\a.md').href), 'file:///~/a.md');
+    // A step in 8.3 form has a ~, which Node's file addresses write as %7E: CI's temp folder is one.
+    process.env.USERPROFILE = 'C:\\Users\\ZORYAN~1\\Зоряна Тестова';
+    assert.equal(unnamed(pathToFileURL('C:\\Users\\ZORYAN~1\\Зоряна Тестова\\a.md').href), 'file:///~/a.md');
+    process.env.USERPROFILE = 'C:\\Users\\Зоряна Тестова';
     assert.equal(unnamed('{"inner":"{\\"p\\":\\"C:\\\\\\\\Users\\\\\\\\Зоряна Тестова\\\\\\\\b.md\\"}"}'), '{"inner":"{\\"p\\":\\"~\\\\\\\\b.md\\"}"}');
     assert.equal(unnamed('C:\\Users\\Зоряна Тестова2\\c.md'), 'C:\\Users\\Зоряна Тестова2\\c.md');
   } finally {
