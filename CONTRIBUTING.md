@@ -10,7 +10,7 @@ npm start          # build and launch
 npm run dev        # hot reload
 ```
 
-You need Node 22.18+ (or 24+), a model server that speaks OpenAI-compatible chat completions with tool calling,
+You need Node 24+, a model server that speaks OpenAI-compatible chat completions with tool calling,
 and, for the box helper, Rust. Without Rust the app still builds and runs, with bots' commands switched
 off; the About page says so.
 

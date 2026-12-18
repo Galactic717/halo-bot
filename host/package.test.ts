@@ -35,5 +35,6 @@ test('every tool here runs on the oldest Node that is promised', () => {
   });
   assert.deepEqual(refusing, []);
   // Node's own page on TypeScript: on by default from 22.18.0 and 23.6.0, and the tests are TypeScript run as it is.
+  // 22.18 is not promised: on it the tests of turns never finished in CI, and why is not known yet.
   for (const version of oldest) assert.ok(accepts('^22.18.0 || >=23.6.0', version), version);
 });

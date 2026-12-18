@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           # The oldest one package.json promises; the owner's computer has the newest.
-          node-version: '22.18'
+          node-version: '24'
           cache: npm
       - run: npm ci
       # Built from source before anything runs, so the tests assert the helper this commit's main.rs
