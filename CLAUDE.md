@@ -23,7 +23,8 @@
   models. `tools.ts` puts the tool table together from the area modules in `tools/`. `prompt.ts` builds the system prompt. `policy.ts` decides,
   `audit.ts` records (hash-chained), `fence.ts` marks untrusted text, `box.ts` + `native/halo-box`
   confine a bot's shell in its own AppContainer. `boxfile.ts` is how Halo's tools reach a file in a box: it opens it, then asks
-  the open handle where it is. Anything new that reads or writes there for a bot goes through it. `sites.ts` reads a bot's list of sites.
+  the open handle where it is. Anything new that reads or writes there for a bot goes through it. `sites.ts` reads a bot's list of sites, which it uses only
+  when `asksBeforeNewSites` is on. Whatever Halo tells the model that names a folder goes through `unnamed` in `policy.ts`.
 - `electron/` — main process, IPC, per-bot browser (`computer.ts`, `page.ts`), local models, phone, box files.
 - `src/` — React renderer. Conversations live in `conversations.ts`, outside React, so a streaming bot redraws one message.
 - `host/shelltext.ts` splits a PowerShell command; the gate, the floor and the review all read it through that.

@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { boxHelper, confinementProblem } from '../box.ts';
 import { pathInBox } from '../boxfile.ts';
 import { closeSync, existsSync, mkdirSync, openSync, readSync } from 'node:fs';
+import { unnamed } from '../policy.ts';
 import type { Store } from '../store.ts';
 import type { Agent, ApprovalRequest, HaloEvent, Message, SystemEvent } from '../types.ts';
 import type { ToolSchema } from '../provider.ts';
@@ -95,6 +96,9 @@ export function clip(text: string): string {
 /** The folder this bot works in. */
 export const boxOf = (ctx: ToolContext): string => ctx.store.boxDir(ctx.agentId);
 
+/** A file in the box as the bot is told it, and can name it back. */
+export const inBox = (ctx: ToolContext, path: string): string => unnamed(path, boxOf(ctx)).replace(/^\.[\\/]/, '').replaceAll('\\', '/');
+
 /** Confines a path to the agent's box; throws when the model tries to escape it. */
 export const boxPath = (ctx: ToolContext, p: string): string => pathInBox(boxOf(ctx), p);
 
@@ -169,7 +173,7 @@ export function runShell(
         return;
       }
     } else if (!existsSync(cwd)) {
-      resolveP({ code: -1, out: `No such directory on this machine: ${cwd}` });
+      resolveP({ code: -1, out: unnamed(`No such directory on this machine: ${cwd}`) });
       return;
     }
     // stdin is NUL: nobody can type into a bot's shell, so a command that reads input (Read-Host, a
@@ -203,11 +207,12 @@ export function runShell(
     child.on('close', (code) => {
       clearTimeout(timer);
       signal.removeEventListener('abort', onAbort);
-      resolveP({ code: code ?? -1, out });
+      // What a command prints is what the model reads next, and PowerShell names the box in full to say where it is.
+      resolveP({ code: code ?? -1, out: unnamed(out, box?.dir) });
     });
     child.on('error', (err) => {
       clearTimeout(timer);
-      resolveP({ code: -1, out: `${out}\n${String(err)}` });
+      resolveP({ code: -1, out: unnamed(`${out}\n${String(err)}`, box?.dir) });
     });
   });
 }

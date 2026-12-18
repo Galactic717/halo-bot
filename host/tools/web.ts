@@ -2,7 +2,7 @@
 import { join } from 'node:path';
 import { putInBox } from '../boxfile.ts';
 // Type-only on the way back (scheduler imports Runner as a type), so this is not a runtime cycle.
-import { boxOf, str, clip, htmlToText, type Tool } from './core.ts';
+import { boxOf, inBox, str, clip, htmlToText, type Tool } from './core.ts';
 import { decodePage, fetchPage, isPrivateHost, webUrl } from '../net.ts';
 
 const USER_AGENT = 'Mozilla/5.0 (compatible; HaloBot/0.2; +https://github.com/Galactic717/halo-bot)';
@@ -116,7 +116,7 @@ export const WEB_TOOLS: Tool[] = [
       }
       if (action === 'screenshot') {
         const path = await ctx.computer.screenshot(ctx.agentId);
-        return { output: `Screenshot saved to ${path}`, imagePath: path };
+        return { output: `Screenshot saved to ${inBox(ctx, path)}`, imagePath: path };
       }
       return { output: clip(await ctx.computer.act(ctx.agentId, action, args)) };
     },
@@ -134,7 +134,7 @@ export const WEB_TOOLS: Tool[] = [
     async run(ctx) {
       await ctx.computer.ensure(ctx.agentId);
       const path = await ctx.computer.screenshot(ctx.agentId);
-      return { output: `Screenshot saved to ${path}`, imagePath: path };
+      return { output: `Screenshot saved to ${inBox(ctx, path)}`, imagePath: path };
     },
   },
 
@@ -194,7 +194,7 @@ export const WEB_TOOLS: Tool[] = [
         return { output: 'The image endpoint returned nothing usable.', isError: true };
       }
       const file = await putInBox(boxOf(ctx), join('images', `image-${Date.now()}.png`), bytes);
-      return { output: `Image saved to ${file}. Attach it with SendMessage images: ["${file}"]`, imagePath: file };
+      return { output: `Image saved to ${inBox(ctx, file)}. Attach it with SendMessage images: ["${inBox(ctx, file)}"]`, imagePath: file };
     },
   },
 ];

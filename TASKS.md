@@ -27,10 +27,11 @@ proof: [docs/WORK_2026_12_16.md](docs/WORK_2026_12_16.md). `npm run verify:packa
 
 Left open by it:
 
-- [ ] CI on Node 22.18 and the package check in CI: written, not run, since nothing was pushed
+- [ ] CI on Node 22.18 and the package check in CI: they first ran on PR #19
 - [ ] "Five pages to one table" comes out right 7 times in 9, before this and after it. When it fails the bot has used up its steps, or joined its pages with Export-Csv, which puts quotes round everything
 - [ ] `namesHost` still finds an address at home inside another link (`?u=http://localhost:8080`); `namesSite` no longer does for the web
-- [ ] The account's name still goes to the model in the paths of screenshots and generated pictures and in SelfCheck's report
+- [x] The account's name went to the model in the paths of screenshots, pictures, SelfCheck, commands and refusals
+- [ ] What the owner has to decide about the remaining traces of the teardowns: listed in `docs/WORK_2026_12_18.md`
 
 ## Known and left
 

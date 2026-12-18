@@ -160,10 +160,10 @@ form, an address on your own network, a plugin that changes something. "Always" 
 and no more: commands starting `git status`, files in one folder, one tool of one plugin. A button that
 commits is asked about every time.
 
-**A bot goes where you sent it.** Its browser and WebFetch open the sites you named in the chat, the ones on
-its list and the search engines. Any other asks once, and "Always" puts it on that bot's list. A page cannot
-lead it further by a redirect or a link. For a job that has to roam, *Any site* in the bot's settings turns
-the question off, for that bot alone.
+**A bot can be held to the sites you name.** Turn on *Ask before new sites* in its settings, and its browser
+and WebFetch open only the sites you named in the chat, the ones on its list and the search engines. Any other
+asks once, and "Always" puts it on that bot's list. A page cannot lead it further by a redirect or a link. It
+is off unless you turn it on, so that a bot sent to find something does not stop at every site.
 
 **An unanswered question does not stop the rest.** After two minutes the bot puts it aside, does what does
 not depend on it, and tells you what is waiting. Your answer is carried out whenever it comes.
@@ -243,7 +243,7 @@ bot with its chat, memory, skills and box. Keys and sign-ins are sealed with the
 
 | Command | What it checks |
 |---|---|
-| `npm test` | 320 tests on Node's own runner: the gate, the box against the real kernel, turns against a scripted model, plugins and Telegram against stand-in servers |
+| `npm test` | 327 tests on Node's own runner: the gate, the box against the real kernel, turns against a scripted model, plugins and Telegram against stand-in servers |
 | `npm run verify` | the whole loop against a scripted model, the floor with every switch turned the wrong way, one real job over both tool protocols |
 | `npm run verify:browser` | the real browser against pages built to be awkward |
 | `npm run verify:package` | the packaged app: what is in it, whose licences go with it, and that a copy with one changed word does not start |

@@ -2,7 +2,7 @@
 import { fstatSync, readFileSync, statSync } from 'node:fs';
 import { extname } from 'node:path';
 import { withBoxFile } from './boxfile.ts';
-import { isInside } from './policy.ts';
+import { isInside, unnamed } from './policy.ts';
 import type { ChatMessage } from './provider.ts';
 
 export const IMAGE_TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
@@ -20,7 +20,7 @@ export async function withPictures(message: ChatMessage, sees: boolean, box: str
   const { images, ...rest } = message;
   const shown = sees ? (await Promise.all(images.map((path) => imageDataUrl(path, box)))).filter((url): url is string => Boolean(url)) : [];
   if (shown.length) return { ...rest, images: shown };
-  return { ...rest, content: `${rest.content}\n[${images.length === 1 ? 'a picture' : `${images.length} pictures`} you cannot see: ${images.map((p) => (p.startsWith('data:') ? 'inline' : p)).join(', ')}]` };
+  return { ...rest, content: `${rest.content}\n[${images.length === 1 ? 'a picture' : `${images.length} pictures`} you cannot see: ${images.map((p) => (p.startsWith('data:') ? 'inline' : unnamed(p, box))).join(', ')}]` };
 }
 
 async function imageDataUrl(path: string, box: string): Promise<string | null> {

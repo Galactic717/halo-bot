@@ -490,6 +490,21 @@ export function isInside(root: string, target: string): boolean {
   return rel === '' || (!/^\.\.(?:[\\/]|$)/.test(rel) && !isAbsolute(rel));
 }
 
+/**
+ * What Halo or a command says, with this computer's folders as a model is told them: the bot's box is `.`
+ * and the user's own folder `~`, which Halo's tools take back. The account's name is in both, and the model
+ * is somebody else's server. Any way a path is written: either slash, a backslash doubled as JSON has it.
+ */
+export function unnamed(text: string, box?: string): string {
+  const own = box ? [box, ...(() => { try { return [realpathSync.native(box)]; } catch { return []; } })()] : [];
+  let out = text;
+  for (const [folder, short] of [...own.map((dir) => [dir, '.'] as const), [homedir(), '~'] as const]) {
+    const steps = folder.replace(/[\\/]+$/, '').split(/[\\/]+/).map((step) => step.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    out = out.replace(new RegExp(`${steps.join(String.raw`(?:\\\\|[\\/])`)}(?![\\p{L}\\p{N}_-])`, 'giu'), short);
+  }
+  return out;
+}
+
 /** A path the way a model is told it: the user's own folder has their name in it, and `~` says as much. */
 export function toTilde(path: string): string {
   return isInside(homedir(), path) ? join('~', relative(homedir(), path)) : path;
@@ -885,7 +900,7 @@ export async function reviewWithModel(
     raw = await complete(
       provider,
       [
-        { role: 'system', content: reviewSystemPrompt(settings.rules) },
+        { role: 'system', content: unnamed(reviewSystemPrompt(settings.rules)) },
         {
           role: 'user',
           content: [
@@ -899,7 +914,9 @@ export async function reviewWithModel(
             `</${ACTION_TAG}>`,
             '',
             'One word: ALLOW, ASK or DENY.',
-          ].join('\n'),
+          ]
+            .map((line) => unnamed(line))
+            .join('\n'),
         },
       ],
       signal,

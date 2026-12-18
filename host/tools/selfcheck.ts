@@ -6,6 +6,7 @@ import { REFERENCE_DIR, referenceFiles } from '../reference.ts';
 import { listModels } from '../provider.ts';
 import { probeN8n } from '../n8n.ts';
 // Type-only on the way back (scheduler imports Runner as a type), so this is not a runtime cycle.
+import { unnamed } from '../policy.ts';
 import { type ToolContext, type Tool } from './core.ts';
 
 export const SELFCHECK_TOOLS: Tool[] = [
@@ -52,7 +53,7 @@ async function selfCheck(ctx: ToolContext): Promise<string> {
     const probe = join(box, `.selfcheck-${randomUUID().slice(0, 8)}`);
     writeFileSync(probe, 'ok', 'utf8');
     rmSync(probe, { force: true });
-    say(true, 'box', box);
+    say(true, 'box', 'writable');
   } catch (error) {
     say(false, 'box', `cannot write ${box} — ${String((error as Error)?.message ?? error).slice(0, 120)}`);
   }
@@ -93,5 +94,6 @@ async function selfCheck(ctx: ToolContext): Promise<string> {
 
   const failed = lines.filter((l) => l.includes('] FAIL ')).length;
   lines.push(`[selfcheck] SUMMARY ${lines.length - failed} passed, ${failed} failed`);
-  return lines.join('\n');
+  // An error names the folder it was about, and that folder is the account's.
+  return unnamed(lines.join('\n'), box);
 }

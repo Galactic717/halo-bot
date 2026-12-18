@@ -18,7 +18,7 @@ import { carriedOut, isSearchEngine, spokenAddress, type Known } from './leaks.t
 import { carriesData, isPrivateHost, namesHost } from './net.ts';
 import { pathInBox, putInBox } from './boxfile.ts';
 import { IMAGE_TYPES, withPictures } from './pictures.ts';
-import { decideDetailed, reviewWithModel, summarize, type ActionSummary, type Verdict } from './policy.ts';
+import { decideDetailed, reviewWithModel, summarize, unnamed, type ActionSummary, type Verdict } from './policy.ts';
 import { buildCompactPrompt, buildSystemPrompt } from './prompt.ts';
 import { chat, classifyProviderError, describeFailure, isLocalKind, providerFor, providerKind, ProviderError, type ChatMessage, type ChatResult, type ToolSchema } from './provider.ts';
 import { ensureReference } from './reference.ts';
@@ -1151,7 +1151,7 @@ export class Runner implements RunnerPort {
       return end('done', { output: findTools(String(call.args.query ?? ''), this.availableTools().filter((t) => !onWire.has(t.name))) });
     }
     if (this.mcp && call.name === 'ListPluginTools') {
-      return end('done', { output: this.mcp.catalogue(typeof call.args.plugin === 'string' ? call.args.plugin : undefined) });
+      return end('done', { output: unnamed(this.mcp.catalogue(typeof call.args.plugin === 'string' ? call.args.plugin : undefined)) });
     }
     if (call.name === 'UseTool' || (this.mcp && call.name === 'CallPluginTool')) {
       // Unwrapped here, so the real tool meets the gate, the trail and the fence under its own name.
@@ -1193,14 +1193,15 @@ export class Runner implements RunnerPort {
       if (tool) return await tool.run(ctx, args);
       const { text, isError, images } = await this.mcp!.call(name, args, ctx.signal);
       const [picture] = images;
-      return { output: text, isError, ...(picture ? { imagePath: await this.keepPicture(ctx.agentId, picture) } : {}) };
+      // A plugin's answer is data, and stays as it is; why it failed is often Halo's own words about a path.
+      return { output: isError ? unnamed(text) : text, isError, ...(picture ? { imagePath: await this.keepPicture(ctx.agentId, picture) } : {}) };
     } catch (error) {
       const message = String((error as Error)?.message ?? error);
       const surface = tool ? tool.surface : 'plugin';
       if (surface && !ctx.signal.aborted) {
         this.record(ctx.agentId, name, surface, await this.describeAction(ctx.agentId, name, args), 'failed', { source: 'attempt' }, { failure: message });
       }
-      return { output: `${tool ? 'Tool' : 'Plugin call'} failed: ${message}`, isError: true };
+      return { output: unnamed(`${tool ? 'Tool' : 'Plugin call'} failed: ${message}`, this.store.boxDir(ctx.agentId)), isError: true };
     }
   }
 
@@ -1292,7 +1293,7 @@ export class Runner implements RunnerPort {
       return {
         allowed: false,
         error: verdict.source === 'hardline' ? 'blocked by Halo' : 'blocked by settings',
-        output: `${verdict.reason} Tell the user what you wanted to do and why, and do not look for another way round this.`,
+        output: unnamed(`${verdict.reason} Tell the user what you wanted to do and why, and do not look for another way round this.`, this.store.boxDir(agentId)),
       };
     }
     if (verdict.decision === 'allow') {
@@ -1368,8 +1369,9 @@ export class Runner implements RunnerPort {
    * have changed and the bot has to look again first.
    */
   private async lateAnswer(request: ApprovalRequest, call: HeldCall, allowed: boolean) {
-    const { agentId, summary: what, surface } = request;
+    const { agentId, surface } = request;
     if (!this.store.getAgent(agentId)) return;
+    const what = unnamed(request.summary, this.store.boxDir(agentId));
     const tell = (text: string) => {
       if (!call.channelId) return this.submitSystemTurn(agentId, text, 'Answer to your question', 'permission');
       this.enqueue(agentId, { kind: 'event', text: `[Answer to your question]\n${text}`, images: [] }, call.channelId);

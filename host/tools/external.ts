@@ -40,7 +40,7 @@ export const EXTERNAL_TOOLS: Tool[] = [
     surface: 'external_read',
     async run(_ctx, args) {
       const p = normalize(fromTilde(str(args.path)));
-      if (!existsSync(p)) return { output: `No such file: ${p}`, isError: true };
+      if (!existsSync(p)) return { output: `No such file: ${str(args.path)}`, isError: true };
       const kind = fileKind(p);
       if (kind === 'image') return { output: `${basename(p)} is an image; look at it below.`, imagePath: p };
       if (kind === 'binary') return { output: `${basename(p)} is a binary file. Use ExternalShell if you need to inspect it.`, isError: true };
@@ -58,7 +58,7 @@ export const EXTERNAL_TOOLS: Tool[] = [
     surface: 'external_read',
     async run(ctx, args) {
       const src = normalize(fromTilde(str(args.source)));
-      if (!existsSync(src)) return { output: `No such file: ${src}`, isError: true };
+      if (!existsSync(src)) return { output: `No such file: ${str(args.source)}`, isError: true };
       const dst = boxPath(ctx, str(args.destination) || basename(src));
       await copyIntoBox(boxOf(ctx), src, dst);
       return { output: `Copied to ${relative(boxOf(ctx), dst)}` };
@@ -77,7 +77,7 @@ export const EXTERNAL_TOOLS: Tool[] = [
       if (!existsSync(src)) return { output: 'No such file in your box.', isError: true };
       const dst = normalize(fromTilde(str(args.destination)));
       await copyOutOfBox(boxOf(ctx), src, dst);
-      return { output: `Copied to ${dst}` };
+      return { output: `Copied to ${str(args.destination)}` };
     },
   },
 ];
