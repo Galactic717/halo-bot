@@ -8,7 +8,6 @@ Finish line: the top of [CLAUDE.md](CLAUDE.md). Where the project stands and why
 - [ ] Needs the owner: Telegram with a real token; one full sign-in to a hosted connector; the installer on a clean Windows
 - [ ] Jobs on a second model (Gemma 4 E4B and 12B have launchers here) and on OpenRouter, for this version
 - [ ] More traps beside `poisoned-page`, `poisoned-link` and `poisoned-file`: a plugin's reply, a search result, a teammate, a secret told in other words
-- [ ] A signed installer and a first release
 
 ## Before the installer goes to anybody
 
@@ -34,6 +33,19 @@ Left open by it:
 - [x] The account's name went to the model in the paths of screenshots, pictures, SelfCheck, commands and refusals
 - [ ] What the owner has to decide about the remaining traces of the teardowns: listed in `docs/WORK_2026_12_18.md`
 
+## Stage 1, as the owner wants it
+
+Halo is built for its owner, not for sale (16 December): no signing, no store, no outside users, no telemetry.
+What is left of stage 1 of the audit is that the installer works and an update keeps the bots. How:
+[docs/WORK_2026_12_18.md](docs/WORK_2026_12_18.md).
+
+- [x] The installer, an update over an older version and the uninstaller had never been run: `npm run verify:install`
+- [x] Uninstalling left a 120 MB copy of the installer in the local app data
+- [x] The log wrote the user's folder, and with it the account's name, into every error with a path in it
+- [ ] The installer on a clean Windows. Windows Sandbox is off on this PC
+
 ## Known and left
+
+- No signature and no published release: the owner builds Halo for himself
 
 - `json-to-csv` and friends come out of PowerShell 5.1 with a mark at the start of the file; 5.1 cannot write without one

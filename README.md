@@ -247,6 +247,7 @@ bot with its chat, memory, skills and box. Keys and sign-ins are sealed with the
 | `npm run verify` | the whole loop against a scripted model, the floor with every switch turned the wrong way, one real job over both tool protocols |
 | `npm run verify:browser` | the real browser against pages built to be awkward |
 | `npm run verify:package` | the packaged app: what is in it, whose licences go with it, and that a copy with one changed word does not start |
+| `npm run verify:install` | the installer on this computer: install an older version, make a bot, install the newer one over it, find the bot, uninstall |
 | `node scripts/job.mts` | real jobs against a live model |
 
 A scripted model, because asking a real one to wipe a disk tests whether that model is willing. What has
@@ -254,7 +255,8 @@ to hold is Halo when the model is not well behaved.
 
 ## Not done yet
 
-- **No release.** No signed installer is published, and nobody but the author has run it.
+- **No release.** Nothing is published or signed, and nobody but the author has run it. The installer has been
+  installed, updated over 0.2.0 and uninstalled on the author's PC; not on a clean Windows.
 - **Not tried for real:** Telegram against Telegram itself, a full sign-in to a hosted connector, n8n and
   AG-UI against a live server. They are tested against stand-ins.
 - **One model, one machine.** The numbers above are Gemma 4 26B-A4B on one PC, a few runs each.

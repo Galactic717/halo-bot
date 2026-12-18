@@ -14,7 +14,7 @@
    recorded. llama.cpp quirks (stream_options, missing tool_calls) handled, not assumed away.
 5. Irreversible actions stop for a human; the audit row exists before the action; bots stay out of each
    other's logins; anything from web/files/other bots arrives fenced as data.
-6. Builds and runs on Windows. `npm run typecheck`, `npm run lint`, `npm test`, `npm run verify`, `npm run verify:browser` green; `npm run verify:package` after `npm run package`.
+6. Builds and runs on Windows. `npm run typecheck`, `npm run lint`, `npm test`, `npm run verify`, `npm run verify:browser` green; `npm run verify:package` after `npm run package`, and `npm run verify:install` with the last installer and the new one before a version goes to another computer.
 7. README / Setup / About say what this build actually does.
 
 ## Layout
@@ -24,7 +24,7 @@
   `audit.ts` records (hash-chained), `fence.ts` marks untrusted text, `box.ts` + `native/halo-box`
   confine a bot's shell in its own AppContainer. `boxfile.ts` is how Halo's tools reach a file in a box: it opens it, then asks
   the open handle where it is. Anything new that reads or writes there for a bot goes through it. `sites.ts` reads a bot's list of sites, which it uses only
-  when `asksBeforeNewSites` is on. Whatever Halo tells the model that names a folder goes through `unnamed` in `policy.ts`.
+  when `asksBeforeNewSites` is on. Whatever Halo tells the model or writes to its log that names a folder goes through `unnamed` in `folders.ts`.
 - `electron/` — main process, IPC, per-bot browser (`computer.ts`, `page.ts`), local models, phone, box files.
 - `src/` — React renderer. Conversations live in `conversations.ts`, outside React, so a streaming bot redraws one message.
 - `host/shelltext.ts` splits a PowerShell command; the gate, the floor and the review all read it through that.

@@ -29,6 +29,7 @@ signed in to since. Keep a folder apart for it: `npx electron . --user-data-dir=
 | `npm run verify:browser` | The bots' real browser against pages built to be awkward. |
 | `npm run package` | Only when you shipped a change — otherwise `release/*.exe` silently lags the source. `-- --dir` stops before the installer. |
 | `npm run verify:package` | What `npm run package` made: what is in it, the licences beside it, the fuses, and that it does not start once tampered with. |
+| `npm run verify:install -- <older Setup.exe> <newer Setup.exe>` | The installer for real, on this account: install the older one, make a bot, install the newer one over it, find the bot, uninstall, look at what is left. Refuses to run while Halo Bot is installed here. |
 
 CI runs all of them on every pull request and every push to `master`, on Windows, because the box
 helper, the integrity labelling and half the policy floor are Windows-specific and a green Linux run
