@@ -1,6 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { scrub } from './audit.ts';
+import { unnamed } from './folders.ts';
 
 /**
  * What Halo itself did and what went wrong, one JSON object per line.
@@ -11,7 +12,8 @@ import { scrub } from './audit.ts';
  * "it stopped working".
  *
  * Strings are scrubbed with the trail's own key masking before they are written, because a log is
- * the file people attach to issues.
+ * the file people attach to issues. For the same reason the user's folder is written `~`: a stack or an
+ * error message names it, and with it the Windows account.
  *
  * ponytail: synchronous appends and a size roll, three generations. One process, one person; if it
  * ever needs shipping somewhere, OpenTelemetry, not a bigger file.
@@ -47,9 +49,9 @@ function roll(): void {
 
 function clean(value: unknown): unknown {
   if (value instanceof Error) {
-    return { message: scrub(value.message), stack: scrub(value.stack?.split('\n').slice(0, 6).join('\n') ?? '') };
+    return { message: unnamed(scrub(value.message)), stack: unnamed(scrub(value.stack?.split('\n').slice(0, 6).join('\n') ?? '')) };
   }
-  if (typeof value === 'string') return scrub(value).slice(0, 2000);
+  if (typeof value === 'string') return unnamed(scrub(value)).slice(0, 2000);
   return value;
 }
 

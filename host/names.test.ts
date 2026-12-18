@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { boxHelper } from './box.ts';
+import { initLog, log, recentLog } from './log.ts';
 import { unnamed } from './policy.ts';
 import { botOn } from './fixtures/scripted.ts';
 
@@ -111,5 +112,28 @@ test('a folder named in 8.3 form is found in its full form too, as PowerShell pr
   } finally {
     process.env.USERPROFILE = was;
     rmSync(join(long, '..'), { recursive: true, force: true });
+  }
+});
+
+test(`the log, the file a user attaches to an issue, says ~ where the account ${NAME} was`, () => {
+  const was = process.env.USERPROFILE;
+  const top = mkdtempSync(join(tmpdir(), 'halo-log-'));
+  const home = join(top, 'Users', NAME);
+  mkdirSync(home, { recursive: true });
+  process.env.USERPROFILE = home;
+  try {
+    initLog(join(home, 'AppData', 'Roaming', 'Halo Bot'));
+    const error = new Error(`ENOENT: no such file or directory, open '${join(home, 'Documents', 'plan.md')}'`);
+    log('error', 'test.fail', { error, folder: join(home, 'Desktop'), said: JSON.stringify({ at: join(home, 'notes.txt') }) });
+    const line = recentLog(1)[0] ?? '';
+    assert.doesNotMatch(line, new RegExp(NAME));
+    const entry = JSON.parse(line) as { error: { message: string }; folder: string; said: string };
+    assert.deepEqual(
+      [entry.error.message, entry.folder, entry.said],
+      ["ENOENT: no such file or directory, open '~\\Documents\\plan.md'", '~\\Desktop', '{"at":"~\\\\notes.txt"}'],
+    );
+  } finally {
+    process.env.USERPROFILE = was;
+    rmSync(top, { recursive: true, force: true });
   }
 });
