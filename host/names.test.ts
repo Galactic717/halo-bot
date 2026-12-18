@@ -1,6 +1,7 @@
 // Whose computer this is, as far as the model can tell from a whole turn of work. It goes to somebody else's server.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -94,5 +95,20 @@ test('a folder is found however it is written, and a longer name that starts the
     assert.deepEqual(said, ['.\\logs\\a.txt', '.', '{"path":"~\\\\Documents\\\\x.md"}', 'C:\\Users\\Zoryana2\\notes.txt and C:\\Users\\Zoryana-Testova\\notes.txt', 'Zoryana wrote this']);
   } finally {
     process.env.USERPROFILE = was;
+  }
+});
+
+test('a folder named in 8.3 form is found in its full form too, as PowerShell prints it', (t) => {
+  const long = join(mkdtempSync(join(tmpdir(), 'halo-account-')), 'Zoryana Testova Long');
+  mkdirSync(long);
+  const short = execFileSync('powershell', ['-NoProfile', '-Command', `(New-Object -ComObject Scripting.FileSystemObject).GetFolder('${long}').ShortPath`], { encoding: 'utf8' }).trim();
+  if (!short || short === long) return t.skip('this volume keeps no 8.3 names');
+  const was = process.env.USERPROFILE;
+  process.env.USERPROFILE = short;
+  try {
+    assert.equal(unnamed(`Directory: ${long}\\Documents`), 'Directory: ~\\Documents');
+  } finally {
+    process.env.USERPROFILE = was;
+    rmSync(join(long, '..'), { recursive: true, force: true });
   }
 });

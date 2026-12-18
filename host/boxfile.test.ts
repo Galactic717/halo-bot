@@ -29,7 +29,8 @@ const use = (tool: string, args: Record<string, unknown>) =>
 
 after(() => {
   forgetBox(box);
-  rmSync(root, { recursive: true, force: true });
+  // A command the box started can hold its folder a moment after it has been stopped.
+  rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
 /** The box with a folder in it, and beside it a link to a folder of the user's that has a file by the same name. */
