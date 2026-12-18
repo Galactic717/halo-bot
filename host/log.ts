@@ -1,6 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { scrub } from './audit.ts';
+import { unnamed } from './folders.ts';
 
 /**
  * What Halo itself did and what went wrong, one JSON object per line.
@@ -11,7 +12,9 @@ import { scrub } from './audit.ts';
  * "it stopped working".
  *
  * Strings are scrubbed with the trail's own key masking before they are written, because a log is
- * the file people attach to issues.
+ * the file people attach to issues. For the same reason the user's folder is written `~` and the account
+ * `<account>`, in the whole line, nested fields and the event's name included: a stack, an error message or
+ * a file:// address names them.
  *
  * ponytail: synchronous appends and a size roll, three generations. One process, one person; if it
  * ever needs shipping somewhere, OpenTelemetry, not a bigger file.
@@ -24,10 +27,10 @@ const GENERATIONS = 3;
 
 let dir: string | null = null;
 
-/** Starts writing to `<root>/logs/halo.log`. Until then, warnings and errors go to stderr only. */
-export function initLog(root: string): void {
-  dir = join(root, 'logs');
-  mkdirSync(dir, { recursive: true });
+/** Starts writing to `<root>/logs/halo.log`, or with null stops. Until then, warnings and errors go to stderr only. */
+export function initLog(root: string | null): void {
+  dir = root === null ? null : join(root, 'logs');
+  if (dir) mkdirSync(dir, { recursive: true });
 }
 
 export function logDir(): string | null {
@@ -57,7 +60,7 @@ function clean(value: unknown): unknown {
 export function log(level: LogLevel, event: string, fields: Record<string, unknown> = {}): void {
   const entry: Record<string, unknown> = { at: new Date().toISOString(), level, event };
   for (const [key, value] of Object.entries(fields)) entry[key] = clean(value);
-  const line = JSON.stringify(entry);
+  const line = unnamed(JSON.stringify(entry));
   if (!dir) {
     if (level !== 'info') console.error(line);
     return;

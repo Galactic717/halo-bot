@@ -162,6 +162,12 @@ try {
     execFileSync('reg', wasStarting ? ['add', RUN, '/v', 'com.halo.bot', '/d', wasStarting, '/f'] : ['delete', RUN, '/v', 'com.halo.bot', '/f'], { stdio: 'ignore' });
   }
   await wait(500);
+  // Each copy that started confined a probe box, and Windows keeps a profile for it until it is forgotten.
+  const helper = join(app, 'resources', 'halo-box.exe');
+  for (const name of existsSync(helper) ? readdirSync(root) : []) {
+    const probe = join(root, name, 'confinement-probe');
+    if (existsSync(probe)) spawnSync(helper, ['--forget', probe], { windowsHide: true });
+  }
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }
 

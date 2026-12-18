@@ -18,6 +18,8 @@ import { parseTrigger } from '../host/tools';
 import { findBoxPrograms, verifyConfinement, type Confinement } from '../host/box';
 import type { Agent, ApprovalDecision, Channel, HaloEvent, Message, Routine, Settings } from '../host/types';
 import { initLog, log, logDir, recentLog } from '../host/log';
+import { scrub } from '../host/audit';
+import { unnamed } from '../host/folders';
 import { readJson, writeJson } from '../host/files';
 import { RemoteAuth, type TokenVault } from '../host/mcp-oauth';
 import { fenceContent } from '../host/fence';
@@ -934,10 +936,14 @@ function registerIpc() {
   handle('halo:audit.summary', (_e, days: number) => runner.audit.summary(days ?? 7));
   handle('halo:audit.verify', () => runner.audit.verify());
   handle('halo:openLogs', () => shell.openPath(logDir() ?? app.getPath('userData')));
-  /** What a bug report needs, with nothing secret in it: no key, no transcript, scrubbed log lines. */
+  /**
+   * What a bug report needs, with nothing secret in it: no key, no transcript, scrubbed log lines, and no
+   * folder or account by name, as a model path or the box's own report would give them, or a log line
+   * written before the log learnt not to.
+   */
   handle('halo:diagnostics', () => {
     const provider = store.getSettings().provider;
-    return [
+    const report = [
       `Halo Bot ${app.getVersion()} (Electron ${process.versions.electron}, ${process.platform} ${process.arch}, ${process.getSystemVersion()})`,
       `Model: ${provider.model || '(none)'} at ${provider.baseUrl}`,
       `Box: ${confinement ? `${confinement.confined ? 'enforced' : 'NOT enforced'} — ${confinement.detail}` : 'not probed yet'}`,
@@ -949,6 +955,7 @@ function registerIpc() {
       'Recent log:',
       ...recentLog(100),
     ].join('\n');
+    return unnamed(scrub(report));
   });
 
   handle('halo:control', (_e, agentId: string) => computer.controlOf(agentId));

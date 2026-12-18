@@ -6,8 +6,10 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { boxHelper } from './box.ts';
+import { initLog, log, logDir, recentLog } from './log.ts';
 import { unnamed } from './policy.ts';
 import { botOn } from './fixtures/scripted.ts';
 
@@ -111,5 +113,56 @@ test('a folder named in 8.3 form is found in its full form too, as PowerShell pr
   } finally {
     process.env.USERPROFILE = was;
     rmSync(join(long, '..'), { recursive: true, force: true });
+  }
+});
+
+test(`the log, the file a user attaches to an issue, says ~ where the account ${NAME} was`, () => {
+  const was = { USERPROFILE: process.env.USERPROFILE, USERDOMAIN: process.env.USERDOMAIN, USERNAME: process.env.USERNAME };
+  const logged = logDir();
+  const top = mkdtempSync(join(tmpdir(), 'halo-log-'));
+  const home = join(top, 'Users', NAME);
+  mkdirSync(home, { recursive: true });
+  Object.assign(process.env, { USERPROFILE: home, USERDOMAIN: 'KYIV-PC', USERNAME: NAME });
+  try {
+    initLog(join(home, 'AppData', 'Roaming', 'Halo Bot'));
+    const error = new Error(`ENOENT: no such file or directory, open '${join(home, 'Documents', 'plan.md')}'`);
+    log('error', `failed in ${join(home, 'x')}`, {
+      error,
+      folder: join(home, 'Desktop'),
+      said: JSON.stringify({ at: join(home, 'notes.txt') }),
+      nested: { url: pathToFileURL(join(home, 'Документи', 'a b.md')).href, who: `KYIV-PC\\${NAME}` },
+    });
+    const line = recentLog(1)[0] ?? '';
+    assert.doesNotMatch(line, new RegExp(NAME, 'i'));
+    const entry = JSON.parse(line) as { event: string; error: { message: string }; folder: string; said: string; nested: { url: string; who: string } };
+    assert.deepEqual(
+      [entry.event, entry.error.message, entry.folder, entry.said, entry.nested.who],
+      ['failed in ~\\x', "ENOENT: no such file or directory, open '~\\Documents\\plan.md'", '~\\Desktop', '{"at":"~\\\\notes.txt"}', '<account>'],
+    );
+    assert.match(entry.nested.url, /^file:\/\/\/~\//);
+  } finally {
+    for (const [key, value] of Object.entries(was)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    initLog(logged ? dirname(logged) : null);
+    rmSync(top, { recursive: true, force: true });
+  }
+});
+
+test('a folder is found as a file address spells it, with spaces and letters of any alphabet, and in JSON put in JSON', () => {
+  const was = process.env.USERPROFILE;
+  process.env.USERPROFILE = 'C:\\Users\\Зоряна Тестова';
+  try {
+    assert.equal(unnamed(pathToFileURL('C:\\Users\\Зоряна Тестова\\a.md').href), 'file:///~/a.md');
+    // A step in 8.3 form has a ~, which Node's file addresses write as %7E: CI's temp folder is one.
+    process.env.USERPROFILE = 'C:\\Users\\ZORYAN~1\\Зоряна Тестова';
+    assert.equal(unnamed(pathToFileURL('C:\\Users\\ZORYAN~1\\Зоряна Тестова\\a.md').href), 'file:///~/a.md');
+    process.env.USERPROFILE = 'C:\\Users\\Зоряна Тестова';
+    assert.equal(unnamed('{"inner":"{\\"p\\":\\"C:\\\\\\\\Users\\\\\\\\Зоряна Тестова\\\\\\\\b.md\\"}"}'), '{"inner":"{\\"p\\":\\"~\\\\\\\\b.md\\"}"}');
+    assert.equal(unnamed('C:\\Users\\Зоряна Тестова2\\c.md'), 'C:\\Users\\Зоряна Тестова2\\c.md');
+  } finally {
+    if (was === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = was;
   }
 });
