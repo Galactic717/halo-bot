@@ -16,8 +16,7 @@ interface Hit {
  * Ctrl+K is a command palette, not a message search.
  *
  * Grok Bot's is tabbed — messages, bots, groups, files, links, routines, actions — and the tabs are the
- * point: half of what anyone reaches for here is a place, not a phrase
- * (docs/GROK_BOT_0.24_0.27_TEARDOWN.md §11.4). Halo indexes messages, so Messages stays an async search
+ * point: half of what anyone reaches for here is a place, not a phrase. Halo indexes messages, so Messages stays an async search
  * against the store; bots, routines and actions are already in memory and filter as you type.
  */
 type Tab = 'all' | 'messages' | 'bots' | 'routines' | 'actions';

@@ -2,6 +2,7 @@
 // Pure, so the approval card in the renderer says exactly what the gate will do.
 
 import { isLive, shellParts } from './shelltext.ts';
+import { readSite } from './sites.ts';
 
 /**
  * Programs whose first argument says nothing about what they will do. Remembering `python` or
@@ -86,6 +87,8 @@ export type ApprovalScope =
   | { kind: 'command'; text: string; exact: boolean }
   | { kind: 'folder'; path: string }
   | { kind: 'host'; host: string }
+  /** A site, for the one bot that asked. */
+  | { kind: 'site'; site: string }
   | { kind: 'tool'; tool: string }
   /** Nothing is remembered: this is asked every time. */
   | { kind: 'none' };
@@ -95,7 +98,7 @@ export type ApprovalScope =
  * file is in, or one tool of one plugin. A press that sends, buys or deletes is never remembered —
  * "Send" on one page says nothing about "Send" on the next.
  */
-export function approvalScope(request: { command?: string; path?: string; url?: string; tool?: string; intent?: string }): ApprovalScope {
+export function approvalScope(request: { command?: string; path?: string; url?: string; tool?: string; intent?: string; newSite?: boolean }): ApprovalScope {
   if (request.intent === 'commit' || request.intent === 'upload') return { kind: 'none' };
   if (request.command) return { kind: 'command', ...commandScope(request.command) };
   if (request.path) {
@@ -106,7 +109,9 @@ export function approvalScope(request: { command?: string; path?: string; url?: 
   if (request.url) {
     // A machine on the user's own network, or a site they let the bot hand their things to.
     const host = (request.intent === 'reach_private' || request.intent === 'send_out') && URL.canParse(request.url) ? new URL(request.url).host : '';
-    return host ? { kind: 'host', host } : { kind: 'none' };
+    if (host) return { kind: 'host', host };
+    const site = request.newSite ? readSite(request.url) : undefined;
+    return site ? { kind: 'site', site } : { kind: 'none' };
   }
   return request.tool ? { kind: 'tool', tool: request.tool } : { kind: 'none' };
 }

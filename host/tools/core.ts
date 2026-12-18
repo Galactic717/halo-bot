@@ -1,9 +1,9 @@
 // What every tool module shares: the context a tool runs in, and the helpers that confine it.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { boxHelper, confinementProblem } from '../box.ts';
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, normalize, resolve } from 'node:path';
-import { isInside } from '../policy.ts';
+import { pathInBox } from '../boxfile.ts';
+import { closeSync, existsSync, mkdirSync, openSync, readSync } from 'node:fs';
+import { unnamed } from '../policy.ts';
 import type { Store } from '../store.ts';
 import type { Agent, ApprovalRequest, HaloEvent, Message, SystemEvent } from '../types.ts';
 import type { ToolSchema } from '../provider.ts';
@@ -17,7 +17,7 @@ export interface ComputerPort {
   ensure(agentId: string): Promise<void>;
   /** Shows the screen to the user so they can sign in or take over. */
   handOver(agentId: string, instruction: string): Promise<void>;
-  navigate(agentId: string, url: string): Promise<{ url: string; title: string; /** What the server answered, when it did. */ status?: number }>;
+  navigate(agentId: string, url: string): Promise<{ url: string; title: string; /** What the server answered, when it did. */ status?: number; /** What else the bot has to know. */ note?: string }>;
   /** The page the bot's browser is on; empty when it has none. */
   address(agentId: string): string;
   act(agentId: string, action: string, params: Record<string, unknown>): Promise<string>;
@@ -61,6 +61,8 @@ export interface ToolContext {
   memory: MemoryStore;
   skills: SkillStore;
   sendWidget: (widget: Widget) => Message;
+  /** Whether a page this bot was let open may lead it on to another site. A no is on the trail by then. */
+  mayFollow: (to: URL, from: URL) => boolean;
   /** Plugin health for SelfCheck. Absent in contexts that have no plugin manager, such as a subagent. */
   pluginStatus?: () => { name: string; state: string; toolCount: number; error?: string }[];
   /** `confined` runs it through the low-integrity box helper, the same as a foreground box command. */
@@ -91,37 +93,14 @@ export function clip(text: string): string {
   return `${text.slice(0, MAX_OUTPUT)}\n... [${text.length - MAX_OUTPUT} more characters truncated]`;
 }
 
-/** Nearest ancestor that is there at all, so a path being created can still be resolved for real. */
-export function nearestExisting(p: string): string {
-  let cur = p;
-  // lstat, not exists: a link whose target is missing does not "exist", yet writing through it lands there.
-  for (let i = 0; i < 64 && !lstatSync(cur, { throwIfNoEntry: false }); i++) {
-    const parent = dirname(cur);
-    if (parent === cur) break;
-    cur = parent;
-  }
-  return cur;
-}
+/** The folder this bot works in. */
+export const boxOf = (ctx: ToolContext): string => ctx.store.boxDir(ctx.agentId);
+
+/** A file in the box as the bot is told it, and can name it back. */
+export const inBox = (ctx: ToolContext, path: string): string => unnamed(path, boxOf(ctx)).replace(/^\.[\\/]/, '').replaceAll('\\', '/');
 
 /** Confines a path to the agent's box; throws when the model tries to escape it. */
-export function boxPath(ctx: ToolContext, p: string): string {
-  const box = ctx.store.boxDir(ctx.agentId);
-  mkdirSync(box, { recursive: true });
-  const full = isAbsolute(p) ? normalize(p) : resolve(box, p);
-  const outside = () =>
-    new Error(`Path is outside your box: ${p}. Use ExternalRead/ExternalShell for the user's machine, or CopyToBox first.`);
-  if (!isInside(box, full)) throw outside();
-  // A junction or symlink planted inside the box would otherwise be a way straight out of it.
-  let real: string;
-  try {
-    real = realpathSync(nearestExisting(full));
-  } catch {
-    // A link that leads nowhere now can lead out of the box by the time something is written through it.
-    throw outside();
-  }
-  if (!isInside(realpathSync(box), real)) throw outside();
-  return full;
-}
+export const boxPath = (ctx: ToolContext, p: string): string => pathInBox(boxOf(ctx), p);
 
 /**
  * The environment a command sees.
@@ -194,7 +173,7 @@ export function runShell(
         return;
       }
     } else if (!existsSync(cwd)) {
-      resolveP({ code: -1, out: `No such directory on this machine: ${cwd}` });
+      resolveP({ code: -1, out: unnamed(`No such directory on this machine: ${cwd}`) });
       return;
     }
     // stdin is NUL: nobody can type into a bot's shell, so a command that reads input (Read-Host, a
@@ -228,11 +207,12 @@ export function runShell(
     child.on('close', (code) => {
       clearTimeout(timer);
       signal.removeEventListener('abort', onAbort);
-      resolveP({ code: code ?? -1, out });
+      // What a command prints is what the model reads next, and PowerShell names the box in full to say where it is.
+      resolveP({ code: code ?? -1, out: unnamed(out, box?.dir) });
     });
     child.on('error', (err) => {
       clearTimeout(timer);
-      resolveP({ code: -1, out: `${out}\n${String(err)}` });
+      resolveP({ code: -1, out: unnamed(`${out}\n${String(err)}`, box?.dir) });
     });
   });
 }
@@ -277,14 +257,14 @@ export function htmlToText(html: string): string {
 export const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg']);
 
 /** Text, an image the model can look at, or bytes that would only pollute the context. */
-export function fileKind(path: string): 'text' | 'image' | 'binary' {
+export function fileKind(path: string, /** The file itself, when it is open already. */ open?: number): 'text' | 'image' | 'binary' {
   const ext = path.slice(path.lastIndexOf('.')).toLowerCase();
   if (IMAGE_EXTENSIONS.has(ext)) return 'image';
   try {
     const head = Buffer.alloc(4096);
-    const file = openSync(path, 'r');
+    const file = open ?? openSync(path, 'r');
     const read = readSync(file, head, 0, head.length, 0);
-    closeSync(file);
+    if (open === undefined) closeSync(file);
     if (head.subarray(0, read).includes(0)) return 'binary';
   } catch {
     return 'binary';

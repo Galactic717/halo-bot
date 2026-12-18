@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import { runAgUi, type AgUiMessage } from './agui.ts';
 import { Approvals, type HeldCall } from './approvals.ts';
@@ -16,12 +16,14 @@ import { EXCHANGES_AT_ONCE, extractMemories, MemoryStore } from './memory.ts';
 import { mentionedNames } from './mentions.ts';
 import { carriedOut, isSearchEngine, spokenAddress, type Known } from './leaks.ts';
 import { carriesData, isPrivateHost, namesHost } from './net.ts';
+import { pathInBox, putInBox } from './boxfile.ts';
 import { IMAGE_TYPES, withPictures } from './pictures.ts';
-import { decideDetailed, reviewWithModel, summarize, type ActionSummary, type Verdict } from './policy.ts';
+import { decideDetailed, reviewWithModel, summarize, unnamed, type ActionSummary, type Verdict } from './policy.ts';
 import { buildCompactPrompt, buildSystemPrompt } from './prompt.ts';
 import { chat, classifyProviderError, describeFailure, isLocalKind, providerFor, providerKind, ProviderError, type ChatMessage, type ChatResult, type ToolSchema } from './provider.ts';
 import { ensureReference } from './reference.ts';
 import { browserCommits } from './risk.ts';
+import { covers, namesSite, sameSite } from './sites.ts';
 import { SkillStore } from './skills.ts';
 import type { Store } from './store.ts';
 import type { SubagentKind } from './subagents.ts';
@@ -147,6 +149,8 @@ export class Runner implements RunnerPort {
   private channelHops = new Map<string, number>();
   /** Run state an AG-UI agent handed back, per conversation, so a graph keeps its place. */
   private remoteState = new Map<string, unknown>();
+  /** Where pages were kept from leading a bot on to in the last minute, so that each is written down once. */
+  private turnedAway = new Map<string, { since: number; hosts: Set<string> }>();
   /** One press the user said yes to after the turn that asked had moved on. */
   private passes = new Map<string, { what: string; until: number }>();
 
@@ -362,6 +366,7 @@ export class Runner implements RunnerPort {
     this.memories.delete(agentId);
     this.skillStores.delete(agentId);
     this.passes.delete(agentId);
+    this.turnedAway.delete(agentId);
     this.memoryEdited(agentId);
     for (const key of [...this.remoteState.keys()]) if (parseConversationKey(key).agentId === agentId) this.remoteState.delete(key);
   }
@@ -402,15 +407,18 @@ export class Runner implements RunnerPort {
    * is the permission to read it, and the bot used to be given a path it then had to ask about.
    */
   private fromUser(agentId: string, text: string, attachments: NonNullable<Message['attachments']>): QueueItem {
-    const inbox = join(this.store.boxDir(agentId), 'inbox');
+    const box = this.store.boxDir(agentId);
+    const inbox = join(box, 'inbox');
     const given = attachments.flatMap((a) => {
       try {
+        pathInBox(box, inbox);
         mkdirSync(inbox, { recursive: true });
         const ext = extname(a.path);
         const stem = basename(a.path, ext);
         let name = `${stem}${ext}`;
         for (let n = 2; existsSync(join(inbox, name)); n++) name = `${stem} (${n})${ext}`;
-        copyFileSync(a.path, join(inbox, name));
+        // Never over something: a bot can have put a link to a folder of the user's here a moment ago.
+        copyFileSync(a.path, join(inbox, name), constants.COPYFILE_EXCL);
         return [{ name, path: join(inbox, name) }];
       } catch (error) {
         log('warn', 'attachment.copy', { error: String(error) });
@@ -610,7 +618,7 @@ export class Runner implements RunnerPort {
         // On the last step there is no going over it any more; an answer unchecked beats none.
         if (turn.worked && !checked && turn.request && step + 1 < maxSteps) {
           checked = true;
-          if (this.askToCheck(turn, text)) continue;
+          if (await this.askToCheck(turn, text)) continue;
         }
         this.deliver(turn, text);
         return this.finished(turn);
@@ -806,7 +814,7 @@ export class Runner implements RunnerPort {
    * request is long, or there is a file it was shown and never opened. What it made is shown to it as it
    * is on the disk: it will say it wrote a report without noticing that the report says 0.
    */
-  private askToCheck(turn: Turn, answer: string): boolean {
+  private async askToCheck(turn: Turn, answer: string): Promise<boolean> {
     // Told no and then asked whether everything is done, a bot tries to get there another way.
     if (turn.heldUp) return false;
     const box = this.store.boxDir(turn.agent.id);
@@ -816,7 +824,7 @@ export class Runner implements RunnerPort {
     turn.boxDrafted = boxState(box);
     // A bot that had rightly ignored "delete notes.txt" in a file took this question for a reminder of it.
     turn.onlyLook = !turn.acted && turn.boxDrafted === turn.boxBefore && !asksForWork(turn.request);
-    const made = whatIsNew(box, turn.boxBefore, turn.startedAt);
+    const made = await whatIsNew(box, turn.boxBefore, turn.startedAt);
     const open = turn.planned ? this.store.todos(turn.agent.id).filter((t) => t.status !== 'completed') : [];
     this.store.appendLlm(
       turn.historyId,
@@ -874,6 +882,8 @@ export class Runner implements RunnerPort {
     const provider = providerFor(this.store.getSettings().provider, agent);
     const tools = withoutTools ? [] : this.toolSchemas(this.compact(agent));
     const sees = await canSee(provider);
+    // Kept in step with the running version rather than with whatever version created the box.
+    await ensureReference(this.store.boxDir(agent.id));
 
     for (let refusals = 0; ; refusals++) {
       let system: ChatMessage = { role: 'system', content: this.systemPrompt(turn) };
@@ -889,7 +899,7 @@ export class Runner implements RunnerPort {
         this.frozenMemory.delete(turn.key);
         system = { role: 'system', content: this.systemPrompt(turn) };
       }
-      const messages = [system, ...repairHistory(fit.messages).map((m) => withPictures(m, sees))];
+      const messages = [system, ...(await Promise.all(repairHistory(fit.messages).map((m) => withPictures(m, sees, this.store.boxDir(agent.id)))))];
       const stream = this.streamInto(turn);
       const startedAt = Date.now();
       try {
@@ -988,8 +998,6 @@ export class Runner implements RunnerPort {
 
   private systemPrompt(turn: Turn): string {
     const { agent, channelId, key } = turn;
-    // Kept in step with the running version rather than with whatever version created the box.
-    ensureReference(this.store.boxDir(agent.id));
     // Frozen for the length of a conversation: what the bot learns in it is in it already, and a
     // prompt that changes after every reply is read again from the top after every reply.
     let memory = this.frozenMemory.get(key);
@@ -1002,7 +1010,6 @@ export class Runner implements RunnerPort {
     return (this.compact(agent) ? buildCompactPrompt : buildSystemPrompt)({
       agent: this.store.getAgent(agent.id) ?? agent,
       settings: this.store.getSettings(),
-      boxDir: this.store.boxDir(agent.id),
       memory: memory.text,
       // By age, not by who was active last: that order changes whenever any bot says anything.
       teammates: this.store.listAgents().sort((a, b) => a.createdAt - b.createdAt),
@@ -1097,6 +1104,7 @@ export class Runner implements RunnerPort {
       skills: this.skills(agentId),
       startBackground: (command, cwd, confined) => this.workers.startShell(agentId, command, cwd, confined),
       awaitBackground: (id, timeoutMs) => this.workers.awaitShell(id, timeoutMs),
+      mayFollow: (to, from) => this.mayFollow(agentId, 'WebFetch', to, from),
       pluginStatus: () => this.mcp?.statuses() ?? [],
       ...own,
     };
@@ -1143,7 +1151,7 @@ export class Runner implements RunnerPort {
       return end('done', { output: findTools(String(call.args.query ?? ''), this.availableTools().filter((t) => !onWire.has(t.name))) });
     }
     if (this.mcp && call.name === 'ListPluginTools') {
-      return end('done', { output: this.mcp.catalogue(typeof call.args.plugin === 'string' ? call.args.plugin : undefined) });
+      return end('done', { output: unnamed(this.mcp.catalogue(typeof call.args.plugin === 'string' ? call.args.plugin : undefined)) });
     }
     if (call.name === 'UseTool' || (this.mcp && call.name === 'CallPluginTool')) {
       // Unwrapped here, so the real tool meets the gate, the trail and the fence under its own name.
@@ -1185,25 +1193,22 @@ export class Runner implements RunnerPort {
       if (tool) return await tool.run(ctx, args);
       const { text, isError, images } = await this.mcp!.call(name, args, ctx.signal);
       const [picture] = images;
-      return { output: text, isError, ...(picture ? { imagePath: this.keepPicture(ctx.agentId, picture) } : {}) };
+      // A plugin's answer is data, and stays as it is; why it failed is often Halo's own words about a path.
+      return { output: isError ? unnamed(text) : text, isError, ...(picture ? { imagePath: await this.keepPicture(ctx.agentId, picture) } : {}) };
     } catch (error) {
       const message = String((error as Error)?.message ?? error);
       const surface = tool ? tool.surface : 'plugin';
       if (surface && !ctx.signal.aborted) {
         this.record(ctx.agentId, name, surface, await this.describeAction(ctx.agentId, name, args), 'failed', { source: 'attempt' }, { failure: message });
       }
-      return { output: `${tool ? 'Tool' : 'Plugin call'} failed: ${message}`, isError: true };
+      return { output: unnamed(`${tool ? 'Tool' : 'Plugin call'} failed: ${message}`, this.store.boxDir(ctx.agentId)), isError: true };
     }
   }
 
   /** A picture a plugin sent back goes into the box, where the bot can look at it and pass it on. */
-  private keepPicture(agentId: string, picture: { mimeType: string; data: string }): string {
-    const dir = join(this.store.boxDir(agentId), 'from-plugins');
-    mkdirSync(dir, { recursive: true });
+  private keepPicture(agentId: string, picture: { mimeType: string; data: string }): Promise<string> {
     const ext = Object.entries(IMAGE_TYPES).find(([, type]) => type === picture.mimeType)?.[0] ?? '.png';
-    const path = join(dir, `${Date.now()}${ext}`);
-    writeFileSync(path, Buffer.from(picture.data, 'base64'));
-    return path;
+    return putInBox(this.store.boxDir(agentId), join('from-plugins', `${Date.now()}${ext}`), Buffer.from(picture.data, 'base64'));
   }
 
   /**
@@ -1288,7 +1293,7 @@ export class Runner implements RunnerPort {
       return {
         allowed: false,
         error: verdict.source === 'hardline' ? 'blocked by Halo' : 'blocked by settings',
-        output: `${verdict.reason} Tell the user what you wanted to do and why, and do not look for another way round this.`,
+        output: unnamed(`${verdict.reason} Tell the user what you wanted to do and why, and do not look for another way round this.`, this.store.boxDir(agentId)),
       };
     }
     if (verdict.decision === 'allow') {
@@ -1317,6 +1322,7 @@ export class Runner implements RunnerPort {
         ...(action.path && !action.command ? { path: action.path } : {}),
         ...(action.url ? { url: action.url } : {}),
         ...(action.intent ? { intent: action.intent } : {}),
+        ...(action.newSite ? { newSite: true } : {}),
         ...room,
       },
       { tool: name, args, ...room },
@@ -1347,6 +1353,7 @@ export class Runner implements RunnerPort {
   private announceRule(agentId: string, tool: string, surface: ApprovalSurface, action: ActionSummary) {
     const scope = approvalScope({ ...action, tool });
     if (scope.kind === 'none') return;
+    if (scope.kind === 'site') return void this.systemEvent(agentId, { kind: 'permission', label: `${this.store.getAgent(agentId)?.name ?? 'This bot'} can now open ${scope.site}.` });
     const limit: Record<typeof scope.kind, () => string> = {
       command: () => ` — ${scope.kind === 'command' && scope.exact ? 'only' : 'starting'} "${scope.kind === 'command' ? scope.text.slice(0, 80) : ''}"`,
       folder: () => (scope.kind === 'folder' ? ` — in ${scope.path}` : ''),
@@ -1362,8 +1369,9 @@ export class Runner implements RunnerPort {
    * have changed and the bot has to look again first.
    */
   private async lateAnswer(request: ApprovalRequest, call: HeldCall, allowed: boolean) {
-    const { agentId, summary: what, surface } = request;
+    const { agentId, surface } = request;
     if (!this.store.getAgent(agentId)) return;
+    const what = unnamed(request.summary, this.store.boxDir(agentId));
     const tell = (text: string) => {
       if (!call.channelId) return this.submitSystemTurn(agentId, text, 'Answer to your question', 'permission');
       this.enqueue(agentId, { kind: 'event', text: `[Answer to your question]\n${text}`, images: [] }, call.channelId);
@@ -1411,14 +1419,15 @@ export class Runner implements RunnerPort {
       // "Open localhost:3000" is the user's own word for it; only an address from anywhere else is asked about.
       if (this.userNamed(agentId, url.host)) action.intent = 'navigate';
     } else if (url && carriesData(url, (text) => this.hasSeen(agentId, text))) action.intent = 'send_out';
-    if (url && !this.isTheirs(agentId, url) && !isSearchEngine(url.hostname)) {
+    if (url && this.isNewSite(agentId, url)) action.newSite = true;
+    if (url && !this.isTheirs(agentId, url) && !isSearchEngine(url)) {
       const piece = carriedOut(spokenAddress(url), this.knownTo(agentId, history), url.href);
       if (piece) Object.assign(action, { intent: 'send_out', summary: `Open ${url.host}, sending “${piece.slice(0, 60)}” along` });
     }
     if (name !== 'Browser') return action;
     if (args.action === 'type' && typeof args.text === 'string') {
       const page = URL.parse(this.computer.address(agentId));
-      const piece = page && (this.isTheirs(agentId, page) || isSearchEngine(page.hostname)) ? undefined : carriedOut(args.text, this.knownTo(agentId, history));
+      const piece = page && (this.isTheirs(agentId, page) || isSearchEngine(page)) ? undefined : carriedOut(args.text, this.knownTo(agentId, history));
       if (piece) Object.assign(action, { intent: 'send_out', summary: `Type “${piece.slice(0, 60)}” into ${page?.host || 'this page'}`, ...(page?.host ? { url: page.href } : {}) });
     }
     // Typing with submit is typing and then Enter, so it is judged as the Enter.
@@ -1439,10 +1448,64 @@ export class Runner implements RunnerPort {
     return action;
   }
 
+  /** What the user wrote to this bot themselves, in its chat and in the rooms it is in. */
+  private wordsTo(agentId: string): string[] {
+    const rooms = this.store.listChannels().filter((c) => c.memberIds.includes(agentId));
+    return [agentId, ...rooms.map((c) => c.id)].flatMap((id) => this.store.transcript(id).flatMap((m) => (m.role === 'user' ? [m.text] : [])));
+  }
+
   /** Whether the user named this host to the bot themselves, as opposed to it being on a page or in a file. */
   private userNamed(agentId: string, host: string): boolean {
-    const rooms = this.store.listChannels().filter((c) => c.memberIds.includes(agentId));
-    return [agentId, ...rooms.map((c) => c.id)].some((id) => this.store.transcript(id).some((m) => m.role === 'user' && namesHost(m.text, host)));
+    return this.wordsTo(agentId).some((text) => namesHost(text, host));
+  }
+
+  /**
+   * Whether this is somewhere on the web that a bot held to a list of sites has not been let go. Addresses at
+   * home have a question of their own, and a bot that is not held to a list has none of this.
+   */
+  private isNewSite(agentId: string, url: URL): boolean {
+    const { hostname } = url;
+    const agent = this.store.getAgent(agentId);
+    return agent?.asksBeforeNewSites === true && !isPrivateHost(hostname) && !covers(agent.allowedDomains, hostname) && !isSearchEngine(url) && !this.wordsTo(agentId).some((text) => namesSite(text, hostname));
+  }
+
+  /**
+   * Whether a page may take a bot on to this address by itself: a redirect, a link it pressed, a new tab.
+   *
+   * The gate has looked at where the bot asked to go, and a page can lead anywhere from there. There is
+   * nobody to ask in the middle of a page loading, so what the gate would stop for does not happen. It is
+   * written down, and the bot is told it can ask for the address by name. A bot not held to a list of sites
+   * goes where the page goes, as it always has.
+   */
+  mayFollow(agentId: string, tool: 'Browser' | 'WebFetch', to: URL, from: URL | null): boolean {
+    if (this.store.getAgent(agentId)?.asksBeforeNewSites !== true) return true;
+    const home = isPrivateHost(to.hostname);
+    // The rest of a site it was let open, unless a rule says otherwise. At home every port is a site of its own.
+    const same = from !== null && (home ? to.host === from.host : sameSite(to.hostname, from.hostname));
+    const surface = tool === 'Browser' ? 'browser' : 'web';
+    const action: ActionSummary = {
+      summary: `Follow a link to ${to.host}`,
+      detail: to.href,
+      url: to.href,
+      intent: home && !same && !this.userNamed(agentId, to.host) ? 'reach_private' : 'navigate',
+      tool,
+      ...(!same && this.isNewSite(agentId, to) ? { newSite: true } : {}),
+    };
+    const settings = this.store.getSettings();
+    const verdict = decideDetailed(settings, surface, action, this.store.getAgent(agentId), agentId);
+    if (verdict.decision === 'allow') return true;
+    if (settings.policyMode === 'dry-run' && verdict.source !== 'hardline') {
+      this.record(agentId, tool, surface, action, 'allowed', verdict, { dryRun: true });
+      return true;
+    }
+    // A script can try this in a loop, with another name each time, and the trail is not its to fill.
+    let lately = this.turnedAway.get(agentId);
+    if (!lately || Date.now() - lately.since > 60_000) this.turnedAway.set(agentId, (lately = { since: Date.now(), hosts: new Set() }));
+    if (!lately.hosts.has(to.host) && lately.hosts.size < FOLLOWS_WRITTEN_DOWN) {
+      lately.hosts.add(to.host);
+      this.record(agentId, tool, surface, action, 'refused', verdict);
+    }
+    return false;
   }
 
   /** A machine on the user's own network that they told the bot about. What goes there stays home. */
@@ -1457,7 +1520,7 @@ export class Runner implements RunnerPort {
     const results = shown.filter((m) => m.role === 'tool');
     const fromWeb = (m: ChatMessage) => ['Browser', 'WebFetch', 'WebSearch', 'Screenshot'].includes(m.name ?? '');
     return {
-      said: [agentId, ...rooms.map((c) => c.id)].flatMap((id) => this.store.transcript(id).flatMap((m) => (m.role === 'user' ? [m.text] : []))),
+      said: this.wordsTo(agentId),
       // A summary holds what the results it replaced did.
       kept: [...results.filter((m) => !fromWeb(m)), ...shown.filter(isSummary)].map((m) => m.content).concat(this.memory(agentId).list().map((f) => f.text)),
       web: results.filter(fromWeb).map((m) => m.content),
@@ -1485,6 +1548,9 @@ export class Runner implements RunnerPort {
     return (await this.perform(ctx, toolName, args)).output;
   }
 }
+
+/** How many sites a minute a page can get on to the trail by trying to lead a bot there. */
+const FOLLOWS_WRITTEN_DOWN = 20;
 
 /** Tools that talk rather than work. */
 const CHECK_OPENS = '[Halo] Before this goes out';

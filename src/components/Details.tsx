@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Agent, Routine, RoutineTrigger, Todo } from '../../host/types';
 import { checkEndpoint } from '../../host/endpoint';
 import { PERSONAS } from '../../host/personas';
+import { readSite } from '../../host/sites';
 import { MIN_INTERVAL_MINUTES } from '../../host/triggers';
 import { Avatar, AVATAR_COLORS } from './Avatar';
 import { FilesPane } from './Files';
@@ -580,6 +581,71 @@ function WebhookUrl({ token }: { token: string }) {
   );
 }
 
+/** Whether a bot asks before a site that is new to it, and the sites it opens without asking. "Always" on a card adds one. */
+function Sites({ asks, listed, onChange }: { asks: boolean; listed: string[]; onChange: (patch: Pick<Agent, 'asksBeforeNewSites' | 'allowedDomains'>) => void }) {
+  const [draft, setDraft] = useState('');
+  const site = readSite(draft);
+  const add = () => {
+    if (!site) return;
+    onChange({ allowedDomains: [...new Set([...listed, site])] });
+    setDraft('');
+  };
+  return (
+    <>
+      <div className="setting-row">
+        <div className="setting-row__text">
+          <div>Ask before new sites</div>
+          <div className="setting-row__desc">
+            On, it asks before opening a site you have not named in the chat and not listed here, and a page cannot lead it
+            to one. Off, it goes where a page sends it; what it knows can then go with it in ways Halo does not catch.
+          </div>
+        </div>
+        <button
+          className="switch"
+          role="switch"
+          aria-checked={asks}
+          data-on={asks}
+          aria-label="Ask before new sites"
+          onClick={() => onChange({ asksBeforeNewSites: !asks })}
+        />
+      </div>
+      {asks && (
+        <div className="setting-row" style={{ display: 'block' }}>
+          <div className="setting-row__text">
+            <div>Sites it may open</div>
+            <div className="setting-row__desc">
+              For its browser and for fetching pages. example.com is that site alone, *.example.com is everything under it too.
+            </div>
+          </div>
+          {listed.map((entry) => (
+            <div className="member-row" key={entry}>
+              <MonitorIcon size={14} />
+              <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>{entry}</span>
+              <button className="icon-button" aria-label={`Remove ${entry}`} onClick={() => onChange({ allowedDomains: listed.filter((s) => s !== entry) })}>
+                <TrashIcon />
+              </button>
+            </div>
+          ))}
+          <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+            <input
+              className="input"
+              style={{ flex: 1, minWidth: 0 }}
+              value={draft}
+              placeholder="example.com"
+              aria-label="Site to add"
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && add()}
+            />
+            <button className="btn" disabled={!site} onClick={add}>
+              <PlusIcon size={13} /> Add
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 function AgentSettings({
   agent,
   onUpdateAgent,
@@ -866,6 +932,8 @@ function AgentSettings({
               <PlusIcon size={13} /> Add a folder
             </button>
           </div>
+
+          <Sites asks={agent.asksBeforeNewSites === true} listed={agent.allowedDomains ?? []} onChange={(patch) => void onUpdateAgent(patch)} />
         </div>
       </div>
 

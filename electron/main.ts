@@ -581,7 +581,7 @@ function registerIpc() {
         'and a body with the steps written so you can follow them yourself later (keep the selectors).',
         '',
         // Grok Bot turns a demonstration into a parameterised skill rather than a replay of the one run
-        // it saw, and states what the skill will not do — see docs/GROK_BOT_0.24_0.27_TEARDOWN.md §11.5.
+        // it saw, and states what the skill will not do.
         'Save the shape of the task, not the one run you watched. Anything that would differ next time —',
         'a URL, a search term, a filename, an amount, a date — becomes a named input written {like_this}',
         'in the body, and the value from the demonstration is recorded as the example, not as the step.',
@@ -695,6 +695,7 @@ function registerIpc() {
       ...(payload.agent.model ? { model: payload.agent.model } : {}),
       ...(payload.agent.personaId ? { personaId: payload.agent.personaId } : {}),
       ...(payload.agent.persona ? { persona: payload.agent.persona } : {}),
+      ...(payload.agent.asksBeforeNewSites ? { asksBeforeNewSites: true } : {}),
     });
     if (payload.memory.trim()) runner.memory(agent.id).importText(payload.memory);
     if (payload.skills.length > 0) {
@@ -1000,7 +1001,7 @@ if (!app.requestSingleInstanceLock()) {
       new RemoteAuth({ vault: tokenVault(), openBrowser: (url) => void openOutside(url), clientName: 'Halo Bot' }),
     );
     void mcp.startAll();
-    computer = new Computer(win!, (id) => store.boxDir(id), emit);
+    computer = new Computer(win!, (id) => store.boxDir(id), emit, (id, to, from) => runner.mayFollow(id, 'Browser', to, from));
     computer.onHandOver = (agentId) => {
       win?.show();
       emit({ type: 'focus', agentId });

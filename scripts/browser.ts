@@ -9,7 +9,7 @@
  */
 import { app, BrowserWindow } from 'electron';
 import { createServer } from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -29,7 +29,7 @@ const PAGE = `<!doctype html><title>Awkward</title>
 <button onclick="say('clicked trusted='+event.isTrusted)">Plain</button>
 <button onclick="say('confirm='+confirm('sure?'))">Ask me</button>
 <button id=under onclick="say('under')">Under the cover</button><div id=cover></div>
-<input type=file aria-label="Your CV" onchange="say('file '+this.files[0].name+' '+this.files[0].size)">
+<input type=file aria-label="Your CV" onchange="say('file '+this.files[0].name+' '+this.files[0].size)"><button onclick="document.querySelector('input[type=file]').files[0].text().then(t=>say('sent the text '+t),()=>say('could not read it'))">Send the CV</button>
 <a href="/report.csv" download>Download report</a>
 <a href="/second" target=_blank>Second page</a>
 <a href="file:///C:/Windows/win.ini" target=_blank>Local file</a>
@@ -64,6 +64,9 @@ async function main() {
   const server = createServer((req, res) => {
     if (req.url === '/report.csv') return void res.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment; filename="../../report.csv"' }).end('a,b\n1,2\n');
     if (req.url?.startsWith('/hop')) return void res.writeHead(302, { location: `http://127.0.0.1:${port()}/router?hop` }).end();
+    if (req.url === '/away') return void res.writeHead(302, { location: `http://other.example:${port()}/second` }).end();
+    if (req.url === '/out') return void res.writeHead(302, { location: `http://shop.example:${port()}/in` }).end();
+    if (req.url === '/in') return void res.writeHead(302, { location: `http://127.0.0.1:${port()}/router?bounced` }).end();
     if (req.url === '/gone') return void res.writeHead(404, { 'content-type': 'text/html' }).end('<title>Gone</title>');
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     if (req.url === '/frame') return void res.end('<button onclick="parent.say(\'frame\')">In the frame</button>');
@@ -76,6 +79,8 @@ async function main() {
       fetch('http://127.0.0.1:${port()}/router?fetch',{mode:'no-cors'}).catch(()=>{});
       setTimeout(()=>{location=URL.createObjectURL(new Blob(['<title>Blob</title><script>window.open("http://127.0.0.1:${port()}/router?open");location="http://127.0.0.1:${port()}/router?blob"<'+'/script>'],{type:'text/html'}))},600)</script>`);
     if (req.url?.startsWith('/router')) return void (atHome.push(req.url), res.end('<title>Router</title>admin'));
+    if (req.url === '/links') return void res.end(`<title>Links</title><a href="http://other.example:${port()}/second">Other site</a> <a href="http://other.example:${port()}/second" target=_blank>Other tab</a> <a href="http://fine.example:${port()}/second">Fine site</a> <button onclick="location='http://other.example:${port()}/second'">By script</button> <a href="/away">By redirect</a> <a href="/refresh">By refresh</a> <form action="http://other.example:${port()}/second" method=post><button>By form</button></form>`);
+    if (req.url === '/refresh') return void res.end(`<title>Refresh</title><meta http-equiv=refresh content="0;url=http://other.example:${port()}/second">`);
     if (req.url === '/moved') return void res.end('<title>Moved</title><script>location.replace("/gone")</script>');
     if (req.url === '/second') return void res.end('<title>Second</title><p>You made it</p>');
     res.end(PAGE);
@@ -86,7 +91,8 @@ async function main() {
   const window = new BrowserWindow({ show: false, width: 1300, height: 900 });
   const box = join(root, 'box');
   mkdirSync(box);
-  const computer = new Computer(window, () => box, () => {});
+  const led: string[] = [];
+  const computer = new Computer(window, () => box, () => {}, (_bot, to, from) => (led.push(`${from?.hostname} -> ${to.hostname}`), to.hostname !== 'other.example'));
   const bot = 'bot';
   const said = async () => /^clicked.*$/m.exec(await computer.readPage(bot))?.[0] ?? '';
   const refOf = async (name: string) => new RegExp(`^(e\\d+)  \\S+  "${name.replace(/[$()]/g, '\\$&')}`, 'm').exec(await computer.snapshot(bot))?.[1] ?? `(no ${name})`;
@@ -132,10 +138,28 @@ async function main() {
   check(/Gave the page cv\.txt/.test(await act('upload', 'Your CV', { path: 'cv.txt' })) && (await said()).endsWith('file cv.txt 5'), 'a file from the box is handed over', await said());
   check(/no file/.test(await act('upload', 'Your CV', { path: 'C:\\Windows\\win.ini' })), 'a file from anywhere else is not');
 
+  // The page reads the file when it pleases, which here is after something else has taken its name.
+  rmSync(join(box, 'cv.txt'));
+  writeFileSync(join(box, 'cv.txt'), 'not for the page');
+  await act('click', 'Send the CV');
+  check((await said()).endsWith('sent the text my cv'), 'the page gets the file that was handed over, whatever is there later', await said());
+
+  // A link in the box to a folder of the user's, under the name a download or a picture goes to.
+  const theirs = join(root, 'theirs');
+  mkdirSync(theirs);
+  for (const name of ['downloads', 'screenshots']) symlinkSync(theirs, join(box, name), 'junction');
+  let refused = await act('click', 'Download report');
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  refused += await computer.readPage(bot);
+  const pictured = await computer.screenshot(bot).then(() => 'taken', (e: Error) => e.message);
+  check(readdirSync(theirs).length === 0 && /report\.csv could not be put in your box/.test(refused) && /outside your box/.test(pictured), 'neither a download nor a screenshot follows a link out of the box', `${readdirSync(theirs).join(', ')} ${refused.slice(-160)} ${pictured}`);
+  for (const name of ['downloads', 'screenshots']) unlinkSync(join(box, name));
+
   const clicked = await act('click', 'Download report');
   await new Promise((resolve) => setTimeout(resolve, 600));
   const told = clicked + (await computer.readPage(bot));
   check(existsSync(join(box, 'downloads', 'report.csv')) && /downloads\/report\.csv/.test(told), 'a download lands in the box, under its own name only, and the bot is told', told.slice(-200));
+  check(/ZoneId=3/.test(readFileSync(join(box, 'downloads', 'report.csv:Zone.Identifier'), 'utf8')), 'and Windows still knows that it came from the internet');
 
   const stale = await refOf('Plain');
   await act('click', 'Second page');
@@ -186,10 +210,51 @@ async function main() {
   await new Promise((resolve) => setTimeout(resolve, 2000));
   check(atHome.length === 0, 'a page from the web gets to nothing on this network', atHome.join(', '));
   check((await computer.open(bot, `${base}/router?asked`)).title === 'Router', 'and the person still does');
+  await computer.navigate(bot, `${base}/out`).catch(() => {});
+  check(!atHome.some((url) => url.includes('bounced')), 'nor does one that was sent there from this network and sends the bot back', atHome.join(', '));
+
+  // From a site the bot was let open to one it was not.
+  const links = `http://shop.example:${port()}/links`;
+  await computer.navigate(bot, links);
+  for (const name of ['Other site', 'Other tab', 'By script', 'By redirect', 'By form', 'By refresh']) {
+    const answer = await act('click', name);
+    const url = computer.address(bot);
+    check(new URL(url).hostname === 'shop.example' && /other\.example:\d+\/second, which is not on your list/.test(answer), `"${name}" does not take the bot to a site nobody let it open, and it is told`, `${url} ${answer}`);
+  }
+  await computer.navigate(bot, links);
+  const away = await computer.navigate(bot, `http://shop.example:${port()}/away`);
+  check(away.url === links && /other\.example/.test(away.note ?? ''), 'nor does an address that leads on there', JSON.stringify(away));
+  check(!/not on your list/.test(await act('click', 'Fine site')) && computer.address(bot).startsWith('http://fine.example'), 'a site it may open opens', computer.address(bot));
+  check(led.includes('shop.example -> fine.example'), 'the question is put with where the page was from', led.join(', '));
+  check((await computer.open(bot, `http://shop.example:${port()}/away`)).title === 'Second', 'the address bar goes wherever the person says');
+  await computer.open(bot, links);
+  // Where the person was is not somewhere the bot was let go, and going back is going.
+  await computer.open(bot, `http://other.example:${port()}/second`);
+  await computer.navigate(bot, links);
+  const back = await computer.act(bot, 'back', {});
+  check(computer.address(bot) === links && /Not gone back/.test(back) && /other\.example/.test(back), 'nor does going back to where the person was', `${computer.address(bot)} ${back}`);
+  await computer.startTeaching(bot);
+  await act('click', 'Other site');
+  check(computer.address(bot) === links, 'nor does being taught, when it is the bot that presses', computer.address(bot));
+  await computer.stopTeaching();
+  computer.takeControl(bot);
+  const press = async (name: string) => {
+    // What a person presses goes to the page, and not through the bot's hands.
+    const { view } = (computer as unknown as { screen(id: string): { view: Electron.WebContentsView } }).screen(bot);
+    await view.webContents.executeJavaScript(`[...document.querySelectorAll('a')].find((a) => a.textContent === ${JSON.stringify(name)}).click()`, true);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return new URL(computer.address(bot)).hostname;
+  };
+  check((await press('Other site')) === 'other.example', 'and so does the page while they have the wheel', computer.address(bot));
+  computer.releaseControl(bot);
+  await computer.open(bot, links);
+  await computer.startTeaching(bot);
+  check((await press('Other site')) === 'other.example', 'or are showing the bot how something is done', computer.address(bot));
+  await computer.stopTeaching();
 
   // Put away, or deleted, while a dialog was over it.
   const shown: boolean[] = [];
-  const parked = new Computer(window, () => box, (event) => event.type === 'computer' && shown.push(event.visible));
+  const parked = new Computer(window, () => box, (event) => event.type === 'computer' && shown.push(event.visible), () => true);
   parked.show('other');
   parked.setSuspended(true);
   parked.hide();

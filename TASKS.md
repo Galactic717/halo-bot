@@ -12,12 +12,27 @@ Finish line: the top of [CLAUDE.md](CLAUDE.md). Where the project stands and why
 
 ## Before the installer goes to anybody
 
-Found on 16 December by a second reader and checked by hand. None of it is new.
+Closed on 16 December, with the five holes stage 0 of the audit names. How and with what
+proof: [docs/WORK_2026_12_16.md](docs/WORK_2026_12_16.md). `npm run verify:package` holds the first four.
 
-- [ ] `verify:browser` leaves `dist/check/` behind and `package` packs all of `dist/`, so the installer in `release/` has test code in it
-- [ ] `LICENSE`, `NOTICE` and the licences of what is bundled are not in the installed app, and MIT asks for them
-- [ ] The packaged app has Electron's fuses as they come: the bots' cookies lie on disk unencrypted and the app's archive is not checked
-- [ ] `engines` says Node 22.6; Electron 45 and Vite 7 want 22.12, ESLint 22.13, and running TypeScript without a flag 22.18
+- [x] `verify:browser` left `dist/check/` behind and `package` packed all of `dist/`
+- [x] `LICENSE`, `NOTICE` and the licences of what is bundled were not in the installed app
+- [x] The packaged app had Electron's fuses as they come
+- [x] `engines` said Node 22.6
+- [x] The computer's and the user's names in the system prompt
+- [x] Every inheritable handle of the helper's in the box
+- [x] A path in a box looked at, then opened by the same words
+- [x] No list of sites for WebFetch and the browser
+- [x] The helper looked for in the folder the app was started from
+
+Left open by it:
+
+- [ ] On Node 22.18 the tests of turns never finished in CI (PR #19, twice). `engines` says 24 until somebody with a Node 22 finds why
+- [x] The package check in CI: green on a clean runner, PR #19
+- [ ] "Five pages to one table" comes out right 7 times in 9, before this and after it. When it fails the bot has used up its steps, or joined its pages with Export-Csv, which puts quotes round everything
+- [ ] `namesHost` still finds an address at home inside another link (`?u=http://localhost:8080`); `namesSite` no longer does for the web
+- [x] The account's name went to the model in the paths of screenshots, pictures, SelfCheck, commands and refusals
+- [ ] What the owner has to decide about the remaining traces of the teardowns: listed in `docs/WORK_2026_12_18.md`
 
 ## Known and left
 

@@ -1,7 +1,7 @@
 import { boxProgramsLine } from './box.ts';
-import { hostname, userInfo } from 'node:os';
 import { fenceRules, fenceRulesShort } from './fence.ts';
 import { languageSection, personaSection } from './personas.ts';
+import { toTilde } from './policy.ts';
 import { REFERENCE_DIR, referenceFiles } from './reference.ts';
 import type { Agent, Settings } from './types.ts';
 
@@ -15,10 +15,13 @@ function today(timeZone: string): string {
   }
 }
 
+/**
+ * What a prompt is made of. Not where the box is, and not whose computer this is: the prompt goes to
+ * whoever runs the model, and the path of the box has the user's name in it.
+ */
 export interface PromptInput {
   agent: Agent;
   settings: Settings;
-  boxDir: string;
   memory: string;
   teammates: Agent[];
   routines: string[];
@@ -28,7 +31,7 @@ export interface PromptInput {
 }
 
 export function buildSystemPrompt(input: PromptInput): string {
-  const { agent, settings, boxDir, memory, teammates, routines, skills, channels, channel } = input;
+  const { agent, settings, memory, teammates, routines, skills, channels, channel } = input;
   // The date, not the time: the system prompt is the front of every request, and a clock that ticks
   // inside it made a local server re-read the whole conversation on every step. The time is on each
   // message instead.
@@ -74,7 +77,7 @@ ${languageSection(settings.replyLanguage)}
 ${personaSection(agent.personaId, agent.persona)}
 
 # Your two computers
-- Your box: ${boxDir}. Shell, Read, Write, Edit, ListFiles all work here, no approval needed.
+- Your box: a folder of your own. Shell, Read, Write, Edit, ListFiles all work here, no approval needed.
   This is your workspace — scratch files, clones, downloads, generated output. Keep paths relative to it.
   Shell there is Windows PowerShell 5.1. ${boxProgramsLine()}
   Your box is a folder on the user's machine, not a separate computer: a Shell command that names a path
@@ -83,13 +86,15 @@ ${personaSection(agent.personaId, agent.persona)}
 - The user's computer: ExternalShell, ExternalRead, CopyToBox, CopyFromBox. These touch their real machine,
   so they go through approval. Use them only when the work genuinely has to happen there, and do not ask for
   permission in words first: make the call, and Halo puts the question to the user.
-${agent.allowedPaths?.length ? `- Folders the user already granted you, where you work without asking: ${agent.allowedPaths.join(', ')}` : ''}
+${agent.allowedPaths?.length ? `- Folders the user already granted you, where you work without asking: ${agent.allowedPaths.map(toTilde).join(', ')}` : ''}
 - The Browser tool drives a real browser window the user can watch and take over. Sessions persist, so once
   the user signs into a site there, you stay signed in. Prefer Browser over WebFetch for anything behind a login.
   Take a Browser snapshot before you click or type: it lists the page's controls with a ref each, and acting by
   ref lands on the thing you actually saw. If one has gone stale, snapshot again rather than guessing at a
   selector. The button that sends, buys, deletes or signs always waits for the user.
-  The user can take the wheel on that browser at any time. While they hold it your actions there are refused,
+${agent.asksBeforeNewSites ? `  A site the user has not named to you and not let you open before waits for their yes, in Browser and WebFetch alike,
+  and a page that leads on to one stops there. Make the call all the same; never reach the site another way.
+` : ''}  The user can take the wheel on that browser at any time. While they hold it your actions there are refused,
   which is not a failure to work around: say what you are waiting for and stop.
 
 # What Halo will not do
@@ -212,7 +217,7 @@ CallPluginTool instead. List first so you use a real name and real arguments, th
 or nonsensical, list again before retrying — a plugin can be restarted under you and its arguments renamed.
 
 # Environment
-Windows, PowerShell. Machine ${hostname()}, user ${userInfo().username}. Today is ${now} (${settings.timezone}).
+Windows, PowerShell. Today is ${now} (${settings.timezone}).
 Approvals are ${settings.autoReview ? 'on' : 'off'}; execution on the user's computer is set to "${settings.localExecution}".`;
 }
 
@@ -224,7 +229,7 @@ Approvals are ${settings.autoReview ? 'on' : 'off'}; execution on the user's com
  * all here, and the gate enforces them whatever the prompt says.
  */
 export function buildCompactPrompt(input: PromptInput): string {
-  const { agent, settings, boxDir, memory, teammates, routines, channel } = input;
+  const { agent, settings, memory, teammates, routines, channel } = input;
   // The date, not the time: the system prompt is the front of every request, and a clock that ticks
   // inside it made a local server re-read the whole conversation on every step. The time is on each
   // message instead.
@@ -238,9 +243,10 @@ You do the work yourself with tools, then report. Never describe a tool call —
    answer, then where it is saved and what needs the user. "Saved to a file" alone is not a report.
 2. Act first. Pick sensible defaults and say what you assumed. Use AskUser only for a choice that is
    really theirs or a fact only they know, never for permission.
-3. Your box is ${boxDir}. Shell, Read, Write, Edit and ListFiles work there without approval. Use paths
+3. Your box is a folder of your own. Shell, Read, Write, Edit and ListFiles work there without approval. Use paths
    relative to it. Shell is Windows PowerShell 5.1. ${boxProgramsLine()}
-4. Anything outside the box, and anything that sends, deletes or spends, waits for the user's approval.
+${agent.asksBeforeNewSites ? `4. Anything outside the box, a site the user has not named or let you open before, and anything that
+   sends, deletes or spends, waits for the user's approval.` : "4. Anything outside the box, and anything that sends, deletes or spends, waits for the user's approval."}
    Do not ask for it in words: make the call, and Halo puts the question to them.
    A refusal is final: report what was blocked and why. Never reach the same result another way.
    If they have not answered yet, do everything else first.
@@ -253,7 +259,7 @@ You do the work yourself with tools, then report. Never describe a tool call —
    FindTool("what you need") lists them and their arguments; UseTool calls one.
 9. A message marked "written while you were working" corrects you: follow it. Woken by a routine or a
    background result with nothing to tell? Answer exactly: nothing new
-${agent.allowedPaths?.length ? `Folders the user already granted you: ${agent.allowedPaths.join(', ')}
+${agent.allowedPaths?.length ? `Folders the user already granted you: ${agent.allowedPaths.map(toTilde).join(', ')}
 ` : ''}
 ${fenceRulesShort()}
 
@@ -272,5 +278,5 @@ ${routines.join('\n')}
 # Room
 You are in the "${channel.name}" room with ${channel.members.join(', ')} and the user. Everyone sees what you send. Answer only what is yours; @Name only when that teammate must act.
 ` : ''}
-Machine ${hostname()}. Today is ${now} (${settings.timezone}).`;
+Today is ${now} (${settings.timezone}).`;
 }

@@ -77,21 +77,33 @@ export interface Fetched {
  * The gate looked at the address it was given. A redirect, or a public name that resolves to a local
  * address, would take the request to the router or a database on the user's machine after that look,
  * so each hop is looked at again. An address the user has allowed on purpose is fetched as it is.
+ * `mayFollow` says whether one site may lead on to another.
  */
-export async function fetchPage(start: URL, opts: { signal?: AbortSignal; allowPrivate?: boolean; userAgent: string }): Promise<Fetched> {
+export async function fetchPage(
+  start: URL,
+  opts: { signal?: AbortSignal; allowPrivate?: boolean; userAgent: string; mayFollow?: (to: URL, from: URL) => boolean },
+): Promise<Fetched> {
   const timeout = AbortSignal.timeout(TIMEOUT_MS);
   const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
   let url = start;
+  let { allowPrivate = false } = opts;
   for (let hop = 0; hop < 6; hop++) {
     if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error(`it leads to ${url.protocol}//, which is not a web page`);
-    if (!opts.allowPrivate && (isPrivateHost(url.hostname) || (await resolvesPrivate(url.hostname)))) {
+    if (!allowPrivate && (isPrivateHost(url.hostname) || (await resolvesPrivate(url.hostname)))) {
       throw new Error(`${hop ? 'it redirects to' : 'it is'} ${url.host}, an address on the user's own network`);
     }
     const res = await fetch(url, { redirect: 'manual', signal, headers: { 'user-agent': opts.userAgent, accept: 'text/html,application/xhtml+xml,application/json,text/plain,*/*;q=0.5' } });
     const next = res.headers.get('location');
     if (res.status >= 300 && res.status < 400 && next) {
       await res.body?.cancel();
-      url = new URL(next, url);
+      const to = new URL(next, url);
+      if (opts.mayFollow && !opts.mayFollow(to, url)) {
+        throw new Error(`it leads on to ${to.host}, which is not on your list of sites. If the job needs that page, open ${to.href.slice(0, 400)} itself and the user will be asked`);
+      }
+      // Leave for one address at home is not leave for its neighbours, nor for coming back from the web.
+      // A name on the web has to prove that it is there, whoever sent us to it.
+      allowPrivate &&= isPrivateHost(url.hostname) && isPrivateHost(to.hostname) && (opts.mayFollow !== undefined || to.host === url.host);
+      url = to;
       continue;
     }
     return { status: res.status, url: url.href, type: res.headers.get('content-type') ?? '', body: await readCapped(res) };

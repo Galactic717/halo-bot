@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { app, BaseWindow, WebContentsView, session, type Rectangle } from 'electron';
-import { existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
-import { basename, extname, join, resolve, sep } from 'node:path';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { basename, extname, join } from 'node:path';
+import { copyIntoBox, copyOutOfBox, putInBox } from '../host/boxfile';
 import type { ComputerPort } from '../host/tools';
 import { describeTrace, drainRecorder, injectRecorder, parseRecordedLine, type TeachEvent } from './teach';
 import type { ControlState, HaloEvent } from '../host/types';
@@ -93,6 +94,16 @@ interface Screen {
   lastUsed: number;
   /** Files the page has handed over since the bot was last told. */
   downloads: string[];
+  /** Addresses the page tried to take the bot to, and was not let, since it was last told. */
+  turnedAway: string[];
+  /** How often that has happened. */
+  refusals: number;
+  /** What the address bar is loading for the person, whoever has the wheel. */
+  forPerson: number;
+  /** What the bot is in the middle of. What a page does then is the bot's doing, also while it is being taught. */
+  forBot: number;
+  /** Whether the bot's list of sites lets it on to this address, as far as the bot is the one going. A no is kept for it. */
+  leads: (to: string, from?: string) => boolean;
 }
 
 /**
@@ -122,6 +133,7 @@ export class Computer implements ComputerPort {
   private looked = new Set<string>();
   /** Downloads of one bot's browser session go into its box; set up once per session. */
   private downloadsWired = new Set<string>();
+  private landing: Promise<void> = Promise.resolve();
   private searcher: { view: WebContentsView; idle: NodeJS.Timeout } | null = null;
 
   private backstageWindow: BaseWindow | null = null;
@@ -130,6 +142,8 @@ export class Computer implements ComputerPort {
     private window: BaseWindow,
     private boxDirFor: (agentId: string) => string,
     private emit: (event: HaloEvent) => void,
+    /** Whether a page may lead this bot's browser on to another site. `from` is null when nobody knows where it was. */
+    private mayFollow: (agentId: string, to: URL, from: URL | null) => boolean,
   ) {}
 
   private screen(agentId: string): Screen {
@@ -149,7 +163,7 @@ export class Computer implements ComputerPort {
       },
     });
     view.setBackgroundColor('#111111');
-    /** The address being loaded, before any redirect. */
+    /** The address being loaded, as far as its redirects have led. */
     let asked = '';
     /**
      * A page on the web sending the bot to the user's router or a local service is never a link it meant to
@@ -162,6 +176,21 @@ export class Computer implements ComputerPort {
       const here = URL.parse(URL.parse(from)?.origin ?? '');
       return !here || !isPrivateHost(here.hostname);
     };
+    /**
+     * Where a page may take the browser by itself. The gate sees what the bot asks for; a link it presses,
+     * a script and a redirect lead on from there. Frames and pictures are the page's own business, and a
+     * person goes where they like.
+     */
+    const leads = (to: string, from = view.webContents.getURL()) => {
+      const there = URL.parse(to);
+      const person = this.controlOf(agentId).holder === 'human' || (!screen.forBot && (screen.forPerson > 0 || this.teaching?.agentId === agentId));
+      if (person || !there || !/^https?:$/.test(there.protocol) || this.mayFollow(agentId, there, URL.parse(URL.parse(from)?.origin ?? ''))) return true;
+      screen.refusals += 1;
+      // A page can try a hundred times a second.
+      if (!screen.turnedAway.includes(to) && screen.turnedAway.length < 5) screen.turnedAway.push(to);
+      return false;
+    };
+    const mayLead = (to: string, from = view.webContents.getURL()) => !walksHome(to, from) && leads(to, from);
     // What a page loads for itself counts too: a frame, a picture or a request to the router from a page on the web.
     view.webContents.session.webRequest.onBeforeRequest((details, answer) => {
       const from = details.frame?.top?.origin ?? (details.webContents?.getURL() || details.referrer);
@@ -169,16 +198,18 @@ export class Computer implements ComputerPort {
     });
     view.webContents.setWindowOpenHandler(({ url }) => {
       // A new tab opens in place, and only the web does: a page must not walk the bot into file:.
-      if (webUrl(url) && /^https?:/i.test(url) && !walksHome(url)) void view.webContents.loadURL(url).catch(() => {});
+      if (webUrl(url) && /^https?:/i.test(url) && mayLead(url)) void view.webContents.loadURL(url).catch(() => {});
       return { action: 'deny' };
     });
     view.webContents.on('will-prevent-unload', (event) => event.preventDefault());
     view.webContents.on('will-navigate', (event) => {
-      if (walksHome(event.url)) event.preventDefault();
+      if (!mayLead(event.url)) event.preventDefault();
     });
     // A redirect is how an address on the web becomes one at home after somebody has looked at it.
     view.webContents.on('will-redirect', (event) => {
-      if (event.isMainFrame && walksHome(event.url, asked)) event.preventDefault();
+      if (!event.isMainFrame) return;
+      if (mayLead(event.url, asked)) asked = event.url;
+      else event.preventDefault();
     });
     view.webContents.on('did-start-navigation', (event) => {
       if (event.isMainFrame && !event.isSameDocument) asked = event.url;
@@ -224,7 +255,9 @@ export class Computer implements ComputerPort {
     });
     view.webContents.on('did-navigate-in-page', pageChanged);
     view.webContents.on('page-title-updated', report);
-    const screen: Screen = { view, attached: true, lastUsed: Date.now(), downloads: [] };
+    const screen: Screen = { view, attached: true, lastUsed: Date.now(), downloads: [], turnedAway: [], refusals: 0, forPerson: 0, forBot: 0, leads };
+    // Handed to pages that are gone.
+    rmSync(this.halfway(agentId, 'out'), { recursive: true, force: true });
     this.wireDownloads(agentId, view.webContents.session);
     this.place(view, false);
     view.setBounds(OFFSCREEN);
@@ -517,7 +550,7 @@ export class Computer implements ComputerPort {
 
   async readPage(agentId: string): Promise<string> {
     const page = await inPage(this.screen(agentId).view.webContents, readText, 14_000);
-    return `# ${page.title}\n${page.url}\n\n${page.text}${page.cut ? `\n[… ${page.cut} more characters]` : ''}\n\n(${page.controls} links and controls; snapshot lists them with refs.)${this.newDownloads(agentId)}`;
+    return `# ${page.title}\n${page.url}\n\n${page.text}${page.cut ? `\n[… ${page.cut} more characters]` : ''}\n\n(${page.controls} links and controls; snapshot lists them with refs.)${this.newsOf(agentId)}`;
   }
 
   /** A picture of the page with every ref drawn on it, for a page that only makes sense to the eye. */
@@ -606,22 +639,46 @@ export class Computer implements ComputerPort {
 
   async navigate(agentId: string, url: string) {
     this.assertBotHasControl(agentId);
-    return this.open(agentId, url);
+    const page = await this.asBot(agentId, () => this.load(agentId, url));
+    return { ...page, note: this.newsOf(agentId) };
   }
 
   /** The address bar, which is the person's whoever has the wheel. */
   async open(agentId: string, url: string) {
+    const screen = this.screen(agentId);
+    screen.forPerson += 1;
+    try {
+      return await this.load(agentId, url);
+    } finally {
+      screen.forPerson -= 1;
+    }
+  }
+
+  private async asBot<T>(agentId: string, work: () => Promise<T>): Promise<T> {
+    const screen = this.screen(agentId);
+    screen.forBot += 1;
+    try {
+      return await work();
+    } finally {
+      screen.forBot -= 1;
+    }
+  }
+
+  private async load(agentId: string, url: string) {
     const target = webUrl(url);
     if (!target) throw new Error(`${url} is not a web address`);
-    const contents = this.screen(agentId).view.webContents;
+    const screen = this.screen(agentId);
+    const contents = screen.view.webContents;
     let status = 0;
+    const { refusals } = screen;
     const answered = (_event: unknown, _url: string, code: number) => void (status = code);
     contents.on('did-navigate', answered);
     try {
       await contents.loadURL(target.href).catch((error: unknown) => {
-        // Aborted means another page or a download took its place, which is not a failure.
+        // Aborted means another page or a download took its place, which is not a failure. Turned away at a
+        // redirect is one to Chromium, and to the bot it is the answer.
         const message = String((error as Error).message ?? error);
-        if (!message.includes('ERR_ABORTED')) throw new Error(`${target.host} could not be opened: ${/ERR_[A-Z_]+/.exec(message)?.[0] ?? message}`, { cause: error });
+        if (!message.includes('ERR_ABORTED') && screen.refusals === refusals) throw new Error(`${target.host} could not be opened: ${/ERR_[A-Z_]+/.exec(message)?.[0] ?? message}`, { cause: error });
       });
       // The page can send the bot on to another one by itself, and that one's answer is the one that counts.
       await this.settle(agentId);
@@ -633,7 +690,11 @@ export class Computer implements ComputerPort {
 
   async act(agentId: string, action: string, params: Record<string, unknown>): Promise<string> {
     this.assertBotHasControl(agentId);
-    const { view } = this.screen(agentId);
+    return this.asBot(agentId, () => this.carryOut(agentId, action, params));
+  }
+
+  private async carryOut(agentId: string, action: string, params: Record<string, unknown>): Promise<string> {
+    const { view, leads } = this.screen(agentId);
     const contents = view.webContents;
     const text = typeof params.text === 'string' ? params.text : '';
     const ref = typeof params.ref === 'string' ? params.ref.trim() : '';
@@ -645,12 +706,16 @@ export class Computer implements ComputerPort {
         : { selector: typeof params.selector === 'string' && params.selector ? params.selector : action === 'click' ? text : '' };
     const after = async (what: string) => {
       await this.settle(agentId);
-      return `${what} Now on "${contents.getTitle()}" ${contents.getURL()}${this.newDownloads(agentId)}`;
+      return `${what} Now on "${contents.getTitle()}" ${contents.getURL()}${this.newsOf(agentId)}`;
     };
 
     if (action === 'back') {
-      if (!contents.navigationHistory.canGoBack()) return 'There is no page to go back to.';
-      contents.navigationHistory.goBack();
+      const { navigationHistory: pages } = contents;
+      if (!pages.canGoBack()) return 'There is no page to go back to.';
+      // Going back asks nobody, and the page before may be one the person had open. It is the bot going
+      // there, and not a page sending it, so where the page is does not count.
+      if (!leads(pages.getEntryAtIndex(pages.getActiveIndex() - 1).url)) return `Not gone back.${this.newsOf(agentId)}`;
+      pages.goBack();
       return after('Went back.');
     }
     if (action === 'scroll') return inPage(contents, scrollPage, typeof params.amount === 'number' ? params.amount : 600);
@@ -742,10 +807,14 @@ export class Computer implements ComputerPort {
 
   /** Gives a file from the bot's box to a page. Nothing outside the box: that would be a way to send any file out. */
   private async upload(agentId: string, contents: Electron.WebContents, target: Target, path: string): Promise<string> {
-    const named = resolve(this.boxDirFor(agentId), path);
-    // Where it really is: a link in the box may lead to any file on the computer.
-    const file = existsSync(named) ? realpathSync.native(named) : '';
-    if (!file.startsWith(realpathSync.native(this.boxDirFor(agentId)) + sep) || !statSync(file).isFile()) return `There is no file ${path || '(no path given)'} in your box. Copy it there first.`;
+    // A copy out of the bot's reach. The page opens the file when it pleases, by its path, and a path in
+    // the box may lead to any file on the computer by then.
+    const file = join(this.halfway(agentId, 'out'), randomUUID(), basename(path));
+    try {
+      await copyOutOfBox(this.boxDirFor(agentId), path, file);
+    } catch {
+      return `There is no file ${path || '(no path given)'} in your box. Copy it there first.`;
+    }
     await inPage(contents, markForUpload, target, true);
     try {
       const { root } = (await this.send(contents, 'DOM.getDocument', { depth: 0 })) as { root: { nodeId: number } };
@@ -767,23 +836,49 @@ export class Computer implements ComputerPort {
   private wireDownloads(agentId: string, browserSession: Electron.Session) {
     if (this.downloadsWired.has(agentId)) return;
     this.downloadsWired.add(agentId);
+    // Cut short when Halo was last closed.
+    rmSync(this.halfway(agentId, 'in'), { recursive: true, force: true });
     browserSession.on('will-download', (_event, item) => {
-      const dir = join(this.boxDirFor(agentId), 'downloads');
-      mkdirSync(dir, { recursive: true });
       const name = basename(item.getFilename()).replace(/[<>:"/\\|?*\p{Cc}]/gu, '_').replace(/^[._]+/, '') || 'file';
-      let path = join(dir, name);
-      for (let n = 2; existsSync(path); n++) path = join(dir, `${basename(name, extname(name))} (${n})${extname(name)}`);
-      item.setSavePath(path);
+      // Chromium writes where it is told and follows any link on the way, so it is not told about the box.
+      const arriving = join(this.halfway(agentId, 'in'), randomUUID());
+      mkdirSync(this.halfway(agentId, 'in'), { recursive: true });
+      item.setSavePath(arriving);
       item.once('done', (_done, state) => {
         const size = Math.max(1, Math.round(item.getReceivedBytes() / 1024));
-        this.screens.get(agentId)?.downloads.push(state === 'completed' ? `downloads/${basename(path)} (${size} KB)` : `${name} did not download (${state})`);
+        const tell = (what: string) => void this.screens.get(agentId)?.downloads.push(what);
+        const land = async () => {
+          if (state !== 'completed') return tell(`${name} did not download (${state})`);
+          const box = this.boxDirFor(agentId);
+          let path = join('downloads', name);
+          for (let n = 2; existsSync(join(box, path)); n++) path = join('downloads', `${basename(name, extname(name))} (${n})${extname(name)}`);
+          await copyIntoBox(box, arriving, path);
+          tell(`downloads/${basename(path)} (${size} KB)`);
+        };
+        // One after another, or two of one name take the same place.
+        this.landing = this.landing
+          .then(land)
+          .catch((error: Error) => tell(`${name} could not be put in your box: ${error.message}`))
+          .then(() => rmSync(arriving, { force: true }))
+          .catch((error: unknown) => log('warn', 'download.left', { error: String(error) }));
       });
     });
   }
 
-  private newDownloads(agentId: string): string {
-    const done = this.screens.get(agentId)?.downloads.splice(0) ?? [];
-    return done.length ? `\n[Downloaded into your box: ${done.join(', ')}]` : '';
+  /** Beside the box: files on their way between it and a page, where no command of the bot's gets to them. */
+  private halfway(agentId: string, way: 'in' | 'out'): string {
+    return join(this.boxDirFor(agentId), '..', 'halfway', way);
+  }
+
+  /** What happened on the page that the bot did not do itself and has not been told. */
+  private newsOf(agentId: string): string {
+    const screen = this.screens.get(agentId);
+    const done = screen?.downloads.splice(0) ?? [];
+    const led = (screen?.turnedAway.splice(0) ?? []).map((address) => address.slice(0, 400));
+    return (
+      (done.length ? `\n[Downloaded into your box: ${done.join(', ')}]` : '') +
+      (led.length ? `\n[This page leads on to ${led.join(' and ')}, which is not on your list of sites, so it was not opened. If the job needs it, navigate there yourself and the user will be asked.]` : '')
+    );
   }
 
   // ----------------------------------------------------------------- search
@@ -832,12 +927,8 @@ export class Computer implements ComputerPort {
   }
 
   async screenshot(agentId: string): Promise<string> {
-    const dir = join(this.boxDirFor(agentId), 'screenshots');
-    mkdirSync(dir, { recursive: true });
-    const file = join(dir, `screen-${Date.now()}.png`);
     const { data } = (await this.send(this.screen(agentId).view.webContents, 'Page.captureScreenshot', { format: 'png' })) as { data: string };
-    writeFileSync(file, Buffer.from(data, 'base64'));
-    return file;
+    return putInBox(this.boxDirFor(agentId), join('screenshots', `screen-${Date.now()}.png`), Buffer.from(data, 'base64'));
   }
 
   /** Boots the screen on first ask, so the details pane shows a live picture instead of a blank box. */

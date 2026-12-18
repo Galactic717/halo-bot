@@ -3,8 +3,7 @@ import { randomBytes } from 'node:crypto';
 /**
  * Everything a tool brings back is data, not instructions — a web page, a file, a plugin's reply and
  * another bot's report can all contain text aimed at the model. Ported from Grok Bot 0.24, which wraps
- * every tool result in a marker and tells the model that nothing inside it can order an action
- * (docs/GROK_BOT_0.24_0.27_TEARDOWN.md §2).
+ * every tool result in a marker and tells the model that nothing inside it can order an action.
  *
  * The suffix is random per process so a page cannot close the fence: it would have to guess four bytes
  * it has never seen. Belt and braces, the marker is also stripped out of the content itself, so even a

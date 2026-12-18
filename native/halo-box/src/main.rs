@@ -23,6 +23,7 @@
 //!   4. A job object holding the child, with kill-on-close, a process cap and a memory cap.
 //!   5. A window station and desktop of its own, labelled Low, so the child starts in any session
 //!      and cannot see or message the windows on the user's desktop.
+//!   6. Its three standard streams, by an explicit list. No other handle this process holds goes along.
 //!
 //! WHAT IT IS NOT. The browser is a different surface with its own gate; so is `ExternalShell`,
 //! which runs with the user's rights on purpose once they approve it. And a container can still read
@@ -30,6 +31,8 @@
 //!
 //! Usage: `halo-box.exe --box <dir> [--cwd <dir>] [--network] [--timeout-ms N] -- <command вЂ¦>`
 //!        `halo-box.exe --forget <dir>` deletes the box's container profile (the bot was deleted).
+//!        `halo-box.exe --where` says where the file that is open on stdin is.
+//!        `halo-box.exe --entries` lists the folder that is open on stdin.
 //! The command is handed to `powershell.exe -NoProfile -NonInteractive`. stdout and stderr are the
 //! parent's own handles, so the caller reads them exactly as it read PowerShell's before.
 
@@ -37,6 +40,7 @@
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::MetadataExt;
 use std::process::exit;
 
 type Handle = *mut core::ffi::c_void;
@@ -54,6 +58,13 @@ const CREATE_NO_WINDOW: Dword = 0x0800_0000;
 const EXTENDED_STARTUPINFO_PRESENT: Dword = 0x0008_0000;
 const STARTF_USESTDHANDLES: Dword = 0x0000_0100;
 const PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES: usize = 0x0002_0009;
+const PROC_THREAD_ATTRIBUTE_HANDLE_LIST: usize = 0x0002_0002;
+const HANDLE_FLAG_INHERIT: Dword = 1;
+
+const FILE_FULL_DIRECTORY_INFO: Dword = 14;
+const FILE_ATTRIBUTE_DIRECTORY: Dword = 0x0000_0010;
+const FILE_ATTRIBUTE_REPARSE_POINT: Dword = 0x0000_0400;
+const ERROR_NO_MORE_FILES: Dword = 18;
 
 const STD_INPUT_HANDLE: Dword = -10i32 as Dword;
 const STD_OUTPUT_HANDLE: Dword = -11i32 as Dword;
@@ -228,6 +239,7 @@ struct AccessAllowedAce {
 extern "system" {
     fn GetStdHandle(which: Dword) -> Handle;
     fn CloseHandle(handle: Handle) -> Bool;
+    fn SetHandleInformation(handle: Handle, mask: Dword, flags: Dword) -> Bool;
     fn CreateJobObjectW(attributes: *mut core::ffi::c_void, name: *const u16) -> Handle;
     fn SetInformationJobObject(job: Handle, class: Dword, info: *mut core::ffi::c_void, len: Dword) -> Bool;
     fn AssignProcessToJobObject(job: Handle, process: Handle) -> Bool;
@@ -237,6 +249,8 @@ extern "system" {
     fn TerminateProcess(process: Handle, code: Dword) -> Bool;
     fn GetLastError() -> Dword;
     fn LocalFree(memory: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
+    fn GetFinalPathNameByHandleW(file: Handle, path: *mut u16, length: Dword, flags: Dword) -> Dword;
+    fn GetFileInformationByHandleEx(file: Handle, class: Dword, info: *mut core::ffi::c_void, size: Dword) -> Bool;
     fn GetLongPathNameW(short: *const u16, long: *mut u16, length: Dword) -> Dword;
     fn InitializeProcThreadAttributeList(list: *mut core::ffi::c_void, count: Dword, flags: Dword, size: *mut usize) -> Bool;
     fn UpdateProcThreadAttribute(
@@ -607,6 +621,10 @@ unsafe fn bounded_job() -> Handle {
 /// user's own, which this helper вЂ” not the container вЂ” can read.
 fn prepare_scratch(box_dir: &str) {
     let scratch = format!("{}\\.tmp", box_dir.trim_end_matches('\\'));
+    // This is written with the user's rights, and the bot can put a link of theirs under this name.
+    if std::fs::symlink_metadata(&scratch).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0) {
+        return;
+    }
     if std::fs::create_dir_all(&scratch).is_err() {
         return;
     }
@@ -621,7 +639,10 @@ fn prepare_scratch(box_dir: &str) {
             .map(|local| format!("{local}\\Microsoft\\Windows\\PowerShell\\ModuleAnalysisCache"))
             .filter(|path| std::path::Path::new(path).exists());
         if let Some(seed) = own.or_else(|| std::env::var("PSModuleAnalysisCachePath").ok()) {
-            let _ = std::fs::copy(seed, &cache);
+            // Only where there is nothing: what is there by now is not this helper's to replace.
+            if let (Ok(mut from), Ok(mut to)) = (std::fs::File::open(seed), std::fs::File::options().write(true).create_new(true).open(&cache)) {
+                let _ = std::io::copy(&mut from, &mut to);
+            }
         }
     }
     std::env::set_var("PSModuleAnalysisCachePath", cache);
@@ -706,6 +727,52 @@ fn quote_arg(arg: &str) -> String {
     out.extend(std::iter::repeat('\\').take(slashes * 2));
     out.push('"');
     out
+}
+
+/// Prints where the file or folder that is open on stdin really is.
+///
+/// Halo reads and writes a bot's files with the user's rights, by path, and a command in the box can put
+/// another folder under that path between the moment it is looked at and the moment it is opened. What is
+/// open does not change any more, so it is the open handle that is asked. Node has no call for that.
+unsafe fn print_where() {
+    let mut buffer = vec![0u16; 32_768];
+    let length = GetFinalPathNameByHandleW(GetStdHandle(STD_INPUT_HANDLE), buffer.as_mut_ptr(), buffer.len() as Dword, 0) as usize;
+    if length == 0 || length >= buffer.len() {
+        fail("GetFinalPathNameByHandle");
+    }
+    println!("{}", String::from_utf16_lossy(&buffer[..length]));
+}
+
+/// Prints what is in the folder that is open on stdin, one line each: `d`, `l` or `f`, the size, the name.
+unsafe fn print_entries() {
+    let folder = GetStdHandle(STD_INPUT_HANDLE);
+    // FILE_FULL_DIR_INFO wants eight-byte alignment: sizes at 40, attributes at 56, name length at 60, name at 68.
+    let mut buffer = vec![0u64; 8192];
+    let size = buffer.len() * 8;
+    while GetFileInformationByHandleEx(folder, FILE_FULL_DIRECTORY_INFO, buffer.as_mut_ptr() as *mut _, size as Dword) != FALSE {
+        let bytes = core::slice::from_raw_parts(buffer.as_ptr() as *const u8, size);
+        let mut entry = bytes;
+        loop {
+            let dword = |at: usize| Dword::from_le_bytes([entry[at], entry[at + 1], entry[at + 2], entry[at + 3]]);
+            let units: Vec<u16> = entry[68..68 + dword(60) as usize].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let name = String::from_utf16_lossy(&units);
+            if name != "." && name != ".." {
+                let kind = match dword(56) {
+                    a if a & FILE_ATTRIBUTE_REPARSE_POINT != 0 => 'l',
+                    a if a & FILE_ATTRIBUTE_DIRECTORY != 0 => 'd',
+                    _ => 'f',
+                };
+                println!("{kind}\t{}\t{name}", (dword(44) as u64) << 32 | dword(40) as u64);
+            }
+            match dword(0) as usize {
+                0 => break,
+                next => entry = &entry[next..],
+            }
+        }
+    }
+    if GetLastError() != ERROR_NO_MORE_FILES {
+        fail("GetFileInformationByHandleEx(folder)");
+    }
 }
 
 struct Args {
@@ -796,6 +863,11 @@ fn parse() -> Args {
 }
 
 fn main() {
+    match std::env::args().nth(1).as_deref() {
+        Some("--where") => return unsafe { print_where() },
+        Some("--entries") => return unsafe { print_entries() },
+        _ => {}
+    }
     let args = parse();
     unsafe {
         if let Some(box_dir) = args.forget {
@@ -829,10 +901,10 @@ fn main() {
         };
 
         let mut size: usize = 0;
-        InitializeProcThreadAttributeList(core::ptr::null_mut(), 1, 0, &mut size);
+        InitializeProcThreadAttributeList(core::ptr::null_mut(), 2, 0, &mut size);
         let mut list = vec![0u8; size];
         let list_ptr = list.as_mut_ptr() as *mut core::ffi::c_void;
-        if InitializeProcThreadAttributeList(list_ptr, 1, 0, &mut size) == FALSE {
+        if InitializeProcThreadAttributeList(list_ptr, 2, 0, &mut size) == FALSE {
             fail("InitializeProcThreadAttributeList");
         }
         if UpdateProcThreadAttribute(
@@ -856,6 +928,35 @@ fn main() {
         startup.startup_info.std_input = GetStdHandle(STD_INPUT_HANDLE);
         startup.startup_info.std_output = GetStdHandle(STD_OUTPUT_HANDLE);
         startup.startup_info.std_error = GetStdHandle(STD_ERROR_HANDLE);
+
+        // Those three and nothing else. Inheriting without a list hands over every inheritable handle in
+        // this process, and it was started by Halo, which hands its own down the same way: a file or a
+        // socket the app had open was then open in the box too, whatever the container may reach itself.
+        let mut streams: Vec<Handle> = Vec::new();
+        for stream in [startup.startup_info.std_input, startup.startup_info.std_output, startup.startup_info.std_error] {
+            if stream.is_null() || stream as isize == -1 || streams.contains(&stream) {
+                continue;
+            }
+            if SetHandleInformation(stream, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) == FALSE {
+                fail("SetHandleInformation(stream)");
+            }
+            streams.push(stream);
+        }
+        // An empty list is not a list; with no streams there is nothing to inherit at all.
+        if !streams.is_empty()
+            && UpdateProcThreadAttribute(
+                list_ptr,
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                streams.as_mut_ptr() as *mut core::ffi::c_void,
+                streams.len() * core::mem::size_of::<Handle>(),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+            ) == FALSE
+        {
+            fail("UpdateProcThreadAttribute(handle list)");
+        }
+
         let mut desktop = private_desktop();
         startup.startup_info.desktop = desktop.as_mut_ptr();
         startup.attribute_list = list_ptr;
@@ -893,7 +994,7 @@ fn main() {
             command_line.as_mut_ptr(),
             core::ptr::null_mut(),
             core::ptr::null_mut(),
-            TRUE,
+            if streams.is_empty() { FALSE } else { TRUE },
             EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | CREATE_NO_WINDOW,
             core::ptr::null_mut(),
             cwd.as_ptr(),

@@ -3,6 +3,7 @@ import { canSee, estimateTokens, fitHistory, repairHistory } from './context.ts'
 import { fenceContent, fenceToolResult } from './fence.ts';
 import { textTokens } from './history.ts';
 import { withPictures } from './pictures.ts';
+import { unnamed } from './policy.ts';
 import { chat, type ChatMessage } from './provider.ts';
 import { SUBAGENT_TOOLS, subagentSystemPrompt, type SubagentKind, type SubagentRun } from './subagents.ts';
 import { runShell, TOOLS, TOOLS_BY_NAME, type Tool, type ToolContext, type ToolResult } from './tools.ts';
@@ -179,7 +180,7 @@ export class Workers {
         history = (await fitHistory(provider, history, { fixedTokens, signal })).messages;
         const startedAt = Date.now();
         const sees = history.some((m) => m.images?.length) && (await canSee(provider));
-        const result = await chat(provider, [system, ...repairHistory(history).map((m) => withPictures(m, sees))], last ? [] : tools, () => {}, signal);
+        const result = await chat(provider, [system, ...(await Promise.all(repairHistory(history).map((m) => withPictures(m, sees, store.boxDir(agentId)))))], last ? [] : tools, () => {}, signal);
         this.host.usage({
           agentId,
           model: result.model ?? provider.model,
@@ -227,7 +228,7 @@ export class Workers {
       const result = gate.allowed ? await tool.run(ctx, args) : { output: gate.output };
       return { ...result, output: fenceToolResult(tool.schema.name, result.output) };
     } catch (error) {
-      return { output: `Failed: ${String((error as Error).message)}`, isError: true };
+      return { output: unnamed(`Failed: ${String((error as Error).message)}`, this.host.store.boxDir(ctx.agentId)), isError: true };
     }
   }
 }

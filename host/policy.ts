@@ -5,9 +5,10 @@ import { matchesExpression } from './expression.ts';
 import { doesMoreThanOneThing, scopeAllows, scopeForbids } from './commands.ts';
 import { isPrivateHost, webUrl } from './net.ts';
 import { isLive, shellParts } from './shelltext.ts';
+import { covers, readSite } from './sites.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { hostname } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { dirname, isAbsolute, join, normalize as normalizePath, relative, resolve } from 'node:path';
 import type { Agent, ApprovalRequest, AutoReviewRule, Settings } from './types.ts';
 
@@ -65,6 +66,8 @@ export interface ActionSummary {
   tool?: string;
   /** The page a browser action is on. */
   url?: string;
+  /** The address is on a site that is neither on this bot's list nor named by the user. */
+  newSite?: boolean;
   /** What a cited ref resolved to, filled in by the gate from the snapshot this process took. */
   element?: { role: string; name: string };
 }
@@ -107,6 +110,7 @@ export type VerdictSource =
   | 'mode'
   | 'outside_box'
   | 'commit'
+  | 'site'
   | 'review'
   | 'base';
 
@@ -415,7 +419,14 @@ function ruleApplies(
   if (rule.surface && rule.surface !== surface) return false;
   if (rule.intent && rule.intent !== action.intent) return false;
   if (rule.tool) return rule.tool === action.tool;
-  if (rule.host) return Boolean(action.url) && hostOf(action.url!) === rule.host;
+  if (rule.host) {
+    const url = URL.parse(action.url ?? '');
+    if (!url || url.host === rule.host) return Boolean(url);
+    // A permission is for that very machine and port. A refusal is for the site: another spelling of it, a
+    // port, or a name under it is no way in. At home every port is something else.
+    const site = rule.decision === 'deny' ? readSite(rule.host) : undefined;
+    return site !== undefined && !isPrivateHost(site) && covers([`*.${site}`], url.hostname);
+  }
   // A permission holds only where there is no doubt; a refusal holds as soon as there is any.
   if (rule.folder) return rule.decision === 'allow' ? isInsideAllowed(action.path ?? '', [rule.folder]) : mayReach(action.path ?? '', rule.folder);
   if (rule.commandPrefix) {
@@ -477,6 +488,33 @@ function plainPath(path: string): string {
 export function isInside(root: string, target: string): boolean {
   const rel = relative(root, target);
   return rel === '' || (!/^\.\.(?:[\\/]|$)/.test(rel) && !isAbsolute(rel));
+}
+
+/**
+ * What Halo or a command says, with this computer's folders as a model is told them: the bot's box is `.`
+ * and the user's own folder `~`, which Halo's tools take back. The account's name is in both, and the model
+ * is somebody else's server. Any way a path is written: either slash, a backslash doubled as JSON has it.
+ */
+export function unnamed(text: string, box?: string): string {
+  // Each as it was given and as the system spells it: a folder named in 8.3 form is printed in full by PowerShell.
+  const spellings = (dir: string) => [dir, ...(() => { try { return [realpathSync.native(dir)]; } catch { return []; } })()];
+  const own = box ? spellings(box) : [];
+  let out = text;
+  for (const [folder, short] of [...own.map((dir) => [dir, '.'] as const), ...spellings(homedir()).map((dir) => [dir, '~'] as const)]) {
+    const steps = folder.replace(/[\\/]+$/, '').split(/[\\/]+/).map((step) => step.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    out = out.replace(new RegExp(`${steps.join(String.raw`(?:\\\\|[\\/])`)}(?![\\p{L}\\p{N}_-])`, 'giu'), short);
+  }
+  return out;
+}
+
+/** A path the way a model is told it: the user's own folder has their name in it, and `~` says as much. */
+export function toTilde(path: string): string {
+  return isInside(homedir(), path) ? join('~', relative(homedir(), path)) : path;
+}
+
+/** The folder behind a path from `~`. The gate and the tools both go through this, so both mean the same one. */
+export function fromTilde(path: string): string {
+  return /^\s*~(?:[\\/]|\s*$)/.test(path) ? join(homedir(), path.trim().slice(1)) : path;
 }
 
 /** True when the path sits inside one of the folders the user granted this bot. */
@@ -607,6 +645,9 @@ export function decideDetailed(
   }
   const stops = action.intent ? STOPS[action.intent] : undefined;
   if (stops && !rule) return { decision: 'ask', source: 'commit', matched: null, reason: stops };
+  if (action.newSite && !rule) {
+    return { decision: 'ask', source: 'site', matched: null, reason: "This site is not on this bot's list, and you have not named it to the bot." };
+  }
   if (action.outsideBox) {
     return { decision: 'ask', source: 'outside_box', matched: null, reason: 'This reaches out of the box onto your machine.' };
   }
@@ -682,6 +723,7 @@ export function summarize(toolName: string, args: Record<string, unknown>, boxDi
 
 function describe(toolName: string, args: Record<string, unknown>, boxDir: string): ActionSummary {
   const pick = (k: string): string => (typeof args[k] === 'string' ? (args[k] as string) : '');
+  const onDisk = (k: string) => fromTilde(pick(k));
   const intent = intentOf(toolName);
   switch (toolName) {
     case 'ExternalShell': {
@@ -692,7 +734,7 @@ function describe(toolName: string, args: Record<string, unknown>, boxDir: strin
         // anything on the machine — the rule matched every later command word for word.
         summary: `Run "${firstWords(command)}" on your computer`,
         detail: command,
-        path: pick('cwd'),
+        path: onDisk('cwd'),
         command,
         ...(intent ? { intent } : {}),
       };
@@ -709,11 +751,11 @@ function describe(toolName: string, args: Record<string, unknown>, boxDir: strin
       };
     }
     case 'ExternalRead':
-      return { summary: `Read ${pick('path')} from your computer`, detail: pick('path'), path: pick('path'), ...(intent ? { intent } : {}) };
+      return { summary: `Read ${onDisk('path')} from your computer`, detail: onDisk('path'), path: onDisk('path'), ...(intent ? { intent } : {}) };
     case 'CopyToBox':
-      return { summary: `Copy ${pick('source')} into the box`, detail: pick('source'), path: pick('source'), ...(intent ? { intent } : {}) };
+      return { summary: `Copy ${onDisk('source')} into the box`, detail: onDisk('source'), path: onDisk('source'), ...(intent ? { intent } : {}) };
     case 'CopyFromBox':
-      return { summary: `Write ${pick('destination')} onto your computer`, detail: pick('destination'), path: pick('destination'), ...(intent ? { intent } : {}) };
+      return { summary: `Write ${onDisk('destination')} onto your computer`, detail: onDisk('destination'), path: onDisk('destination'), ...(intent ? { intent } : {}) };
     case 'WebFetch':
     case 'Browser': {
       const what = toolName === 'WebFetch' ? 'fetch' : pick('action') || 'read';
@@ -860,7 +902,7 @@ export async function reviewWithModel(
     raw = await complete(
       provider,
       [
-        { role: 'system', content: reviewSystemPrompt(settings.rules) },
+        { role: 'system', content: unnamed(reviewSystemPrompt(settings.rules)) },
         {
           role: 'user',
           content: [
@@ -874,7 +916,9 @@ export async function reviewWithModel(
             `</${ACTION_TAG}>`,
             '',
             'One word: ALLOW, ASK or DENY.',
-          ].join('\n'),
+          ]
+            .map((line) => unnamed(line))
+            .join('\n'),
         },
       ],
       signal,

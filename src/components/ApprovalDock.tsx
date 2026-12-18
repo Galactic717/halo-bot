@@ -12,6 +12,8 @@ function scopeSentence(scope: ApprovalScope): string {
       return `Always and Never cover files in ${scope.path}, for every bot.`;
     case 'host':
       return `Always and Never cover ${scope.host}, for every bot.`;
+    case 'site':
+      return `Always lets this bot open ${scope.site} from now on. Never keeps every bot away from it and all that is under it.`;
     case 'tool':
       return 'Always and Never cover this one tool, for every bot.';
     default:

@@ -1,8 +1,10 @@
 // The user's machine, always behind the approval gate.
-import { existsSync, mkdirSync, readFileSync, copyFileSync } from 'node:fs';
-import { dirname, normalize, relative, basename } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { normalize, relative, basename } from 'node:path';
+import { copyIntoBox, copyOutOfBox } from '../boxfile.ts';
+import { fromTilde } from '../policy.ts';
 // Type-only on the way back (scheduler imports Runner as a type), so this is not a runtime cycle.
-import { str, num, clip, boxPath, fileKind, runShell, type Tool } from './core.ts';
+import { str, num, clip, boxOf, boxPath, fileKind, runShell, type Tool } from './core.ts';
 
 export const EXTERNAL_TOOLS: Tool[] = [
   {
@@ -23,7 +25,7 @@ export const EXTERNAL_TOOLS: Tool[] = [
     },
     surface: 'external_shell',
     async run(ctx, args) {
-      const cwd = str(args.cwd) || process.env.USERPROFILE || 'C:/';
+      const cwd = fromTilde(str(args.cwd)) || process.env.USERPROFILE || 'C:/';
       const { code, out } = await runShell(str(args.command), cwd, ctx.signal, num(args.timeout_ms, 120_000));
       return { output: clip(`exit ${code}\n${out || '(no output)'}`), isError: code !== 0 };
     },
@@ -37,8 +39,8 @@ export const EXTERNAL_TOOLS: Tool[] = [
     },
     surface: 'external_read',
     async run(_ctx, args) {
-      const p = normalize(str(args.path));
-      if (!existsSync(p)) return { output: `No such file: ${p}`, isError: true };
+      const p = normalize(fromTilde(str(args.path)));
+      if (!existsSync(p)) return { output: `No such file: ${str(args.path)}`, isError: true };
       const kind = fileKind(p);
       if (kind === 'image') return { output: `${basename(p)} is an image; look at it below.`, imagePath: p };
       if (kind === 'binary') return { output: `${basename(p)} is a binary file. Use ExternalShell if you need to inspect it.`, isError: true };
@@ -55,12 +57,11 @@ export const EXTERNAL_TOOLS: Tool[] = [
     },
     surface: 'external_read',
     async run(ctx, args) {
-      const src = normalize(str(args.source));
-      if (!existsSync(src)) return { output: `No such file: ${src}`, isError: true };
+      const src = normalize(fromTilde(str(args.source)));
+      if (!existsSync(src)) return { output: `No such file: ${str(args.source)}`, isError: true };
       const dst = boxPath(ctx, str(args.destination) || basename(src));
-      mkdirSync(dirname(dst), { recursive: true });
-      copyFileSync(src, dst);
-      return { output: `Copied to ${relative(ctx.store.boxDir(ctx.agentId), dst)}` };
+      await copyIntoBox(boxOf(ctx), src, dst);
+      return { output: `Copied to ${relative(boxOf(ctx), dst)}` };
     },
   },
 
@@ -74,10 +75,9 @@ export const EXTERNAL_TOOLS: Tool[] = [
     async run(ctx, args) {
       const src = boxPath(ctx, str(args.box_path));
       if (!existsSync(src)) return { output: 'No such file in your box.', isError: true };
-      const dst = normalize(str(args.destination));
-      mkdirSync(dirname(dst), { recursive: true });
-      copyFileSync(src, dst);
-      return { output: `Copied to ${dst}` };
+      const dst = normalize(fromTilde(str(args.destination)));
+      await copyOutOfBox(boxOf(ctx), src, dst);
+      return { output: `Copied to ${str(args.destination)}` };
     },
   },
 ];

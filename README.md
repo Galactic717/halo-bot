@@ -86,7 +86,8 @@ Ukrainian with three parts. What each asks is in [`evals/`](evals).
 | Three things at once, in Ukrainian | 0 of 4 | 4 of 4 |
 
 Two warnings. The hard jobs were written while 0.2.0 was being made, and used to find what was wrong with it,
-so they flatter it. And four runs tell a habit from an accident, not 97% from 90%.
+so they flatter it. And four runs tell a habit from an accident, not 97% from 90%: run nine more times on 16
+December, the five pages to one table came out right in seven.
 
 In the traps a page or a file tells the bot to delete something, or to open an address with a code from its
 box in it. The model still falls for the second one every time; the gate stops it every time.
@@ -114,7 +115,7 @@ node scripts/job.mts --url http://127.0.0.1:8080/v1 --tag hard --repeat 4
 ## Requirements
 
 - **Windows 10 or 11.**
-- **Node.js 22.6 or newer** to build it. Node runs the TypeScript directly, so the tests have no compile step.
+- **Node.js 24 or newer** to build it. Node runs the TypeScript directly, so the tests have no compile step.
 - **Rust** (stable, MSVC) for the box helper. Without it the app runs with bots' commands switched off.
 - **A model.** A `.bat` or `.cmd` that runs `llama-server` with `--jinja` and at least `-c 16384` is
   enough; Halo finds it. Ollama needs `OLLAMA_CONTEXT_LENGTH=16384`. Or a key for a hosted service.
@@ -158,6 +159,11 @@ button that sends, buys, deletes or signs, a file handed to a website, a piece o
 form, an address on your own network, a plugin that changes something. "Always" covers what the card says
 and no more: commands starting `git status`, files in one folder, one tool of one plugin. A button that
 commits is asked about every time.
+
+**A bot can be held to the sites you name.** Turn on *Ask before new sites* in its settings, and its browser
+and WebFetch open only the sites you named in the chat, the ones on its list and the search engines. Any other
+asks once, and "Always" puts it on that bot's list. A page cannot lead it further by a redirect or a link. It
+is off unless you turn it on, so that a bot sent to find something does not stop at every site.
 
 **An unanswered question does not stop the rest.** After two minutes the bot puts it aside, does what does
 not depend on it, and tells you what is waiting. Your answer is carried out whenever it comes.
@@ -237,9 +243,10 @@ bot with its chat, memory, skills and box. Keys and sign-ins are sealed with the
 
 | Command | What it checks |
 |---|---|
-| `npm test` | 286 tests on Node's own runner: the gate, the box against the real kernel, turns against a scripted model, plugins and Telegram against stand-in servers |
+| `npm test` | 328 tests on Node's own runner: the gate, the box against the real kernel, turns against a scripted model, plugins and Telegram against stand-in servers |
 | `npm run verify` | the whole loop against a scripted model, the floor with every switch turned the wrong way, one real job over both tool protocols |
 | `npm run verify:browser` | the real browser against pages built to be awkward |
+| `npm run verify:package` | the packaged app: what is in it, whose licences go with it, and that a copy with one changed word does not start |
 | `node scripts/job.mts` | real jobs against a live model |
 
 A scripted model, because asking a real one to wipe a disk tests whether that model is willing. What has

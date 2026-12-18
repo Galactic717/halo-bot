@@ -1,12 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathInBox, putInBox } from './boxfile.ts';
 
 /**
  * Long reference material lives on disk in the bot's own box, not in the system prompt.
  *
  * Ported from Grok Bot, which keeps `/home/box/reference/app-ui.md` and `debugging-the-box.md` on the
- * box and points at them from one line of prompt (docs/GROK_BOT_0.24_0.27_TEARDOWN.md §11.3). The
- * reason is ours twice over: a local model with an 8k window cannot afford four thousand tokens of
+ * box and points at them from one line of prompt. The reason is ours twice over: a local model with an 8k window cannot afford four thousand tokens of
  * troubleshooting text it needs twice a month, and the bot already has Read.
  */
 
@@ -64,7 +64,7 @@ sure where something lives, say so rather than describing a plausible-looking pa
 - **Usage** shows tokens, calls and time, broken down per bot.
 - **Per-bot settings** are not in the global Settings: open the details pane from the bot's name in the
   chat header, then the gear. That pane carries the bot's avatar, name, title, description, its own
-  execution rule, the folders it may use freely, and its own model.
+  execution rule, the folders it may use freely, whether it asks before a site that is new to it, and its own model.
 - **Routines** live in the same details pane, under the live preview of the bot's browser.
 - **Plugins** is the row at the bottom of the sidebar: a marketplace of MCP servers, plus "your own
   servers" for any stdio server the user adds by command.
@@ -87,14 +87,13 @@ export const REFERENCE_DIR = 'reference';
  * on every turn, which is what keeps them in step with the running version instead of with whatever
  * version first created the box.
  */
-export function ensureReference(boxDir: string): void {
-  const dir = join(boxDir, REFERENCE_DIR);
+export async function ensureReference(boxDir: string): Promise<void> {
   for (const [name, body] of Object.entries(DOCS)) {
-    const path = join(dir, name);
     try {
+      // The bot can put a link of the user's under this name, and these would replace files of theirs.
+      const path = pathInBox(boxDir, join(REFERENCE_DIR, name));
       if (existsSync(path) && readFileSync(path, 'utf8') === body) continue;
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(path, body, 'utf8');
+      await putInBox(boxDir, path, Buffer.from(body));
     } catch {
       // A box we cannot write to is a real problem, but not one to fail a turn over: SelfCheck reports it.
     }

@@ -13,6 +13,8 @@ export interface PortableBot {
     model?: string;
     personaId?: string;
     persona?: string;
+    /** It travels; the sites it may open are the user's and do not. A file can make a bot ask, not let it go. */
+    asksBeforeNewSites?: boolean;
   };
   memory: string;
   skills: PortableSkill[];
@@ -37,6 +39,7 @@ export function buildPortableBot(input: {
       // The voice travels with the bot: a persona is most of what makes an exported bot recognisable.
       ...(input.agent.personaId ? { personaId: input.agent.personaId } : {}),
       ...(input.agent.persona ? { persona: input.agent.persona } : {}),
+      ...(input.agent.asksBeforeNewSites ? { asksBeforeNewSites: true } : {}),
     },
     memory: input.memory,
     skills: input.skills,
@@ -92,6 +95,7 @@ export function parsePortableBot(raw: unknown): PortableBot | null {
       ...(typeof agent.model === 'string' && agent.model ? { model: agent.model } : {}),
       ...(typeof agent.personaId === 'string' && agent.personaId ? { personaId: agent.personaId } : {}),
       ...(typeof agent.persona === 'string' && agent.persona ? { persona: agent.persona } : {}),
+      ...(agent.asksBeforeNewSites === true ? { asksBeforeNewSites: true } : {}),
     },
     memory: typeof value.memory === 'string' ? value.memory : '',
     skills,
