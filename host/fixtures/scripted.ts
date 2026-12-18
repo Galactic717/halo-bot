@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { forgetBox } from '../box.ts';
 import { resetQuirks } from '../provider.ts';
 import { Runner, type RunnerOptions } from '../runner.ts';
 import { Store } from '../store.ts';
@@ -148,6 +149,8 @@ export async function botOn(
       runner.forget(agent.id);
       model.close();
       store.flush();
+      // A box a command ran in has a profile in Windows until it is forgotten: one per test run piled up.
+      for (const { id } of store.listAgents()) forgetBox(store.boxDir(id));
       rmSync(root, { recursive: true, force: true, maxRetries: 5 });
     },
   };
