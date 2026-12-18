@@ -1457,10 +1457,14 @@ export class Runner implements RunnerPort {
     return this.wordsTo(agentId).some((text) => namesHost(text, host));
   }
 
-  /** Whether this is somewhere on the web that nobody has let the bot go. Addresses at home have a question of their own. */
+  /**
+   * Whether this is somewhere on the web that a bot held to a list of sites has not been let go. Addresses at
+   * home have a question of their own, and a bot that is not held to a list has none of this.
+   */
   private isNewSite(agentId: string, url: URL): boolean {
     const { hostname } = url;
-    return !isPrivateHost(hostname) && !covers(this.store.getAgent(agentId)?.allowedDomains, hostname) && !isSearchEngine(url) && !this.wordsTo(agentId).some((text) => namesSite(text, hostname));
+    const agent = this.store.getAgent(agentId);
+    return agent?.asksBeforeNewSites === true && !isPrivateHost(hostname) && !covers(agent.allowedDomains, hostname) && !isSearchEngine(url) && !this.wordsTo(agentId).some((text) => namesSite(text, hostname));
   }
 
   /**
@@ -1468,9 +1472,11 @@ export class Runner implements RunnerPort {
    *
    * The gate has looked at where the bot asked to go, and a page can lead anywhere from there. There is
    * nobody to ask in the middle of a page loading, so what the gate would stop for does not happen. It is
-   * written down, and the bot is told it can ask for the address by name.
+   * written down, and the bot is told it can ask for the address by name. A bot not held to a list of sites
+   * goes where the page goes, as it always has.
    */
   mayFollow(agentId: string, tool: 'Browser' | 'WebFetch', to: URL, from: URL | null): boolean {
+    if (this.store.getAgent(agentId)?.asksBeforeNewSites !== true) return true;
     const home = isPrivateHost(to.hostname);
     // The rest of a site it was let open, unless a rule says otherwise. At home every port is a site of its own.
     const same = from !== null && (home ? to.host === from.host : sameSite(to.hostname, from.hostname));

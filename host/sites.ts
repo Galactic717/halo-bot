@@ -4,11 +4,10 @@
  * A site as it goes on a list, from whatever somebody typed or the bot asked for. Undefined when it is none.
  *
  * `example.com` is that host, with or without `www.`, and no other: on many hosts everybody gets a
- * subdomain. `*.example.com` is everything under it as well, and `*` is the whole web.
+ * subdomain. `*.example.com` is everything under it as well. The whole web is the list turned off.
  */
 export function readSite(text: string): string | undefined {
   const typed = text.trim();
-  if (typed === '*') return typed;
   const under = typed.startsWith('*.');
   const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(typed)?.[1];
   if (scheme && !/^https?$/i.test(scheme)) return undefined;
@@ -27,7 +26,7 @@ export const sameSite = (one: string, other: string): boolean => plain(one) === 
 export function covers(list: string[] | undefined, hostname: string): boolean {
   const site = plain(hostname);
   const host = hostname.toLowerCase().replace(/\.$/, '');
-  return (list ?? []).map(readSite).some((entry) => entry === '*' || entry === site || (entry?.startsWith('*.') && `.${host}`.endsWith(entry.slice(1))));
+  return (list ?? []).map(readSite).some((entry) => entry === site || (entry?.startsWith('*.') && `.${host}`.endsWith(entry.slice(1))));
 }
 
 /** Ends of file names that are also ends of sites. "See README.md" is not leave to open readme.md, which is for sale. */

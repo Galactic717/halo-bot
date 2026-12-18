@@ -262,10 +262,14 @@ async function main() {
   check(Boolean(shellRow), 'a box command is on the trail too, not only the gated ones');
 
   console.log('\nThe web');
+  const before = events.length;
+  await runner.runToolForTest(agent.id, 'WebFetch', { url: 'https://nobody-named-this.example/' });
+  check(!events.slice(before).some((e) => e.type === 'approval'), 'a bot nobody held to a list of sites is asked about none');
+  runner.updateAgent(agent.id, { asksBeforeNewSites: true });
   await runner.runToolForTest(agent.id, 'WebFetch', { url: 'https://nobody-named-this.example/' });
   check(
     events.some((e) => e.type === 'approval' && e.approval.newSite === true && e.approval.url === 'https://nobody-named-this.example/'),
-    'a site nobody named stops at the approval gate',
+    'one that is held to one stops at the gate on a site nobody named',
   );
   check(
     new AuditLog(root).read({ limit: 5 }).some((r) => r.tool === 'WebFetch' && r.detail === 'https://nobody-named-this.example/' && r.source === 'user'),

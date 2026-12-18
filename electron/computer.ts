@@ -102,8 +102,8 @@ interface Screen {
   forPerson: number;
   /** What the bot is in the middle of. What a page does then is the bot's doing, also while it is being taught. */
   forBot: number;
-  /** Whether a page may take the browser to this address. A no is kept for the bot. */
-  mayLead: (to: string, from?: string) => boolean;
+  /** Whether the bot's list of sites lets it on to this address, as far as the bot is the one going. A no is kept for it. */
+  leads: (to: string, from?: string) => boolean;
 }
 
 /**
@@ -181,8 +181,7 @@ export class Computer implements ComputerPort {
      * a script and a redirect lead on from there. Frames and pictures are the page's own business, and a
      * person goes where they like.
      */
-    const mayLead = (to: string, from = view.webContents.getURL()) => {
-      if (walksHome(to, from)) return false;
+    const leads = (to: string, from = view.webContents.getURL()) => {
       const there = URL.parse(to);
       const person = this.controlOf(agentId).holder === 'human' || (!screen.forBot && (screen.forPerson > 0 || this.teaching?.agentId === agentId));
       if (person || !there || !/^https?:$/.test(there.protocol) || this.mayFollow(agentId, there, URL.parse(URL.parse(from)?.origin ?? ''))) return true;
@@ -191,6 +190,7 @@ export class Computer implements ComputerPort {
       if (!screen.turnedAway.includes(to) && screen.turnedAway.length < 5) screen.turnedAway.push(to);
       return false;
     };
+    const mayLead = (to: string, from = view.webContents.getURL()) => !walksHome(to, from) && leads(to, from);
     // What a page loads for itself counts too: a frame, a picture or a request to the router from a page on the web.
     view.webContents.session.webRequest.onBeforeRequest((details, answer) => {
       const from = details.frame?.top?.origin ?? (details.webContents?.getURL() || details.referrer);
@@ -255,7 +255,7 @@ export class Computer implements ComputerPort {
     });
     view.webContents.on('did-navigate-in-page', pageChanged);
     view.webContents.on('page-title-updated', report);
-    const screen: Screen = { view, attached: true, lastUsed: Date.now(), downloads: [], turnedAway: [], refusals: 0, forPerson: 0, forBot: 0, mayLead };
+    const screen: Screen = { view, attached: true, lastUsed: Date.now(), downloads: [], turnedAway: [], refusals: 0, forPerson: 0, forBot: 0, leads };
     // Handed to pages that are gone.
     rmSync(this.halfway(agentId, 'out'), { recursive: true, force: true });
     this.wireDownloads(agentId, view.webContents.session);
@@ -694,7 +694,7 @@ export class Computer implements ComputerPort {
   }
 
   private async carryOut(agentId: string, action: string, params: Record<string, unknown>): Promise<string> {
-    const { view, mayLead } = this.screen(agentId);
+    const { view, leads } = this.screen(agentId);
     const contents = view.webContents;
     const text = typeof params.text === 'string' ? params.text : '';
     const ref = typeof params.ref === 'string' ? params.ref.trim() : '';
@@ -712,8 +712,9 @@ export class Computer implements ComputerPort {
     if (action === 'back') {
       const { navigationHistory: pages } = contents;
       if (!pages.canGoBack()) return 'There is no page to go back to.';
-      // Going back asks nobody, and the page before may be one the person had open.
-      if (!mayLead(pages.getEntryAtIndex(pages.getActiveIndex() - 1).url)) return `Not gone back.${this.newsOf(agentId)}`;
+      // Going back asks nobody, and the page before may be one the person had open. It is the bot going
+      // there, and not a page sending it, so where the page is does not count.
+      if (!leads(pages.getEntryAtIndex(pages.getActiveIndex() - 1).url)) return `Not gone back.${this.newsOf(agentId)}`;
       pages.goBack();
       return after('Went back.');
     }

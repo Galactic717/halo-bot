@@ -695,6 +695,7 @@ function registerIpc() {
       ...(payload.agent.model ? { model: payload.agent.model } : {}),
       ...(payload.agent.personaId ? { personaId: payload.agent.personaId } : {}),
       ...(payload.agent.persona ? { persona: payload.agent.persona } : {}),
+      ...(payload.agent.asksBeforeNewSites ? { asksBeforeNewSites: true } : {}),
     });
     if (payload.memory.trim()) runner.memory(agent.id).importText(payload.memory);
     if (payload.skills.length > 0) {

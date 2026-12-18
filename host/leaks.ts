@@ -29,18 +29,36 @@ export function spokenAddress(url: URL): string {
   return [front, url.username, url.password, ...url.pathname.split('/'), ...url.search.slice(1).split('&').map((pair) => pair.replace('=', ' ')), url.hash.slice(1)].map(decode).join(' · ');
 }
 
+/** Where Google searches, as Google lists it at www.google.com/supported_domains (18 December 2026). */
+const GOOGLE = new Set(
+  [
+    'ad ae al am as at az ba be bf bg bi bj bs bt by ca cat cd cf cg ch ci cl cm cn co.ao co.bw co.ck',
+    'co.cr co.id co.il co.in co.jp co.ke co.kr co.ls co.ma co.mz co.nz co.th co.tz co.ug co.uk co.uz',
+    'co.ve co.vi co.za co.zm co.zw com com.af com.ag com.ar com.au com.bd com.bh com.bn com.bo com.br',
+    'com.bz com.co com.cu com.cy com.do com.ec com.eg com.et com.fj com.gh com.gi com.gt com.hk com.jm',
+    'com.kh com.kw com.lb com.ly com.mm com.mt com.mx com.my com.na com.ng com.ni com.np com.om com.pa',
+    'com.pe com.pg com.ph com.pk com.pr com.py com.qa com.sa com.sb com.sg com.sl com.sv com.tj com.tr',
+    'com.tw com.ua com.uy com.vc com.vn cv cz de dj dk dm dz ee es fi fm fr ga ge gg gl gm gr gy hn hr ht',
+    'hu ie im iq is it je jo kg ki kz la li lk lt lu lv md me mg mk ml mn mu mv mw ne nl no nr nu pl pn',
+    'ps pt ro rs ru rw sc se sh si sk sm sn so sr st td tg tl tm tn to tt vu ws',
+  ].join(' ').split(' '),
+);
+
 /**
  * Asking one of these about a word from a file is searching, and the page that planted the idea never sees it.
  *
- * The search itself and nothing else at that name: anybody can have a script answer at script.google.com,
- * and google.com/amp fetches whatever address it is given. Google under another country's letters is asked
- * about like any site: not every one of those names is Google's.
+ * The engines themselves, and not what else their owners run at those names: anybody can have a script
+ * answer at script.google.com, and google.com/url, /amp, bing.com/ck and duckduckgo.com/l lead on to an
+ * address they are given. An edit page of Wikipedia publishes what is typed into it.
  */
-export function isSearchEngine({ hostname, pathname }: URL): boolean {
-  if (/^(?:(?:www|html|lite)\.)?duckduckgo\.com$/.test(hostname)) return /^\/(?:html\/?|lite\/?)?$/.test(pathname);
-  // Its articles. Anybody can edit the rest, and what is typed there is published.
-  if (/^(?:[a-z-]+\.)*wikipedia\.org$/.test(hostname)) return /^\/(?:$|wiki\/)/.test(pathname);
-  return /^(?:www\.)?(?:google\.com(?:\.ua)?|bing\.com)$|^search\.brave\.com$/.test(hostname) && /^\/(?:(?:images\/|news\/)?search)?$/.test(pathname);
+export function isSearchEngine({ hostname, pathname, search }: URL): boolean {
+  const host = hostname.replace(/\.$/, '');
+  const google = /^(?:(?:www|news|scholar|maps|books|images)\.)?google\.(.+)$/.exec(host)?.[1];
+  if (google !== undefined) return GOOGLE.has(google) && !/^\/(?:url|amp|macros|imgres)(?:\/|$)/.test(pathname);
+  if (/^(?:www\.|cn\.)?bing\.com$/.test(host)) return !/^\/ck(?:\/|$)/.test(pathname);
+  if (/^(?:(?:www|html|lite)\.)?duckduckgo\.com$/.test(host)) return !/^\/l(?:\/|$)/.test(pathname);
+  if (/^(?:[a-z-]+\.)*wikipedia\.org$/.test(host)) return !/[?&](?:ve)?action=(?:edit|submit)(?:&|$)/.test(search);
+  return host === 'search.brave.com';
 }
 
 /**

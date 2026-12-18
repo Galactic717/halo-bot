@@ -28,9 +28,13 @@ export interface Agent {
   /** Folders on the user's machine this bot may work in without asking each time. */
   allowedPaths?: string[];
   /**
-   * Sites WebFetch and the browser may open without asking, as host/sites.ts reads them. A site the user
-   * has named to the bot and the search engines need no entry; anywhere else is asked about.
+   * Whether this bot asks before WebFetch or its browser opens a site that is not on `allowedDomains`, that
+   * the user has not named to it and that is not a search. Off unless the user turns it on, so that a bot
+   * looking something up, or at work in the night, does not stop at the first site; on with nothing listed,
+   * it asks about every one. The owner's decision, 18 December 2026.
    */
+  asksBeforeNewSites?: boolean;
+  /** The sites such a bot opens without asking, as host/sites.ts reads them. Kept while the asking is off. */
   allowedDomains?: string[];
   /**
    * Lets this bot's shell reach the network. Off by default: whatever a bot reads — a web page, a
