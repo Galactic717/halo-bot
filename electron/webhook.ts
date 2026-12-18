@@ -3,8 +3,8 @@ import { createServer, type Server } from 'node:http';
 /**
  * A loopback listener that lets something outside Halo start a routine.
  *
- * Grok Bot added a webhook trigger beside its cron and connector triggers
- * (docs/GROK_BOT_0.24_0.27_TEARDOWN.md §11.4); theirs is a hosted endpoint, ours does not need to be —
+ * Grok Bot added a webhook trigger beside its cron and connector triggers; theirs is a hosted endpoint,
+ * ours does not need to be —
  * everything that would call it (Task Scheduler, a build script, a folder watcher, the user's own tools)
  * is on the same machine.
  *

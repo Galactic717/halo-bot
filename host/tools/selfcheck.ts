@@ -23,7 +23,7 @@ export const SELFCHECK_TOOLS: Tool[] = [
 ];
 
 /**
- * Halo's answer to Grok Bot's `box-doctor` (docs/GROK_BOT_0.24_0.27_TEARDOWN.md §11.3): one command
+ * Halo's answer to Grok Bot's `box-doctor`: one command
  * that probes the handful of things whose failure looks like a dozen unrelated failures, and prints a
  * line per check that a bot can quote to the user instead of speculating.
  */

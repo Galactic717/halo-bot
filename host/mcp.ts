@@ -534,8 +534,7 @@ export class McpManager {
 
   /**
    * Past this many plugin tools, their schemas stop travelling in every prompt and the bot looks them
-   * up instead. Ported from Grok Bot's `grok_bot_dynamic_tools`
-   * (docs/GROK_BOT_0.24_0.27_TEARDOWN.md §7): for a local model with an 8k window this is not a saving,
+   * up instead. Ported from Grok Bot's `grok_bot_dynamic_tools`: for a local model with an 8k window this is not a saving,
    * it is the difference between the model seeing its instructions and silently losing them. Eight is
    * roughly where a couple of installed servers stop being free.
    */

@@ -1,7 +1,7 @@
 # OpenBot і Hermes Agent — розбір, і що з нього взято
 
 Два проєкти тієї ж форми, що й Halo Bot, обидва зріліші. Цей файл — довідка: що саме вони роблять,
-і які рішення перенесені сюди. Той самий жанр, що й [GROK_BOT_TEARDOWN.md](GROK_BOT_TEARDOWN.md).
+і які рішення перенесені сюди.
 
 Джерела (клоновані для розбору):
 - `D:\_re\openbot` — [CopilotKit/OpenBot](https://github.com/CopilotKit/OpenBot), MIT, TypeScript/Bun, ~404 файли.

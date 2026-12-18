@@ -50,7 +50,7 @@ host/       agent runtime: store, provider, tools, policy, memory, skills, subag
 src/        renderer: React
 native/     halo-box — a Rust helper that runs a box command in the bot's own AppContainer
 scripts/    build, icons, and verify.mts — the end-to-end harness
-docs/       reference teardowns and a record of every pass over this code
+docs/       where the project stands, the notes on OpenBot and Hermes, and a record of every pass over this code
 ```
 
 ## Adding a tool

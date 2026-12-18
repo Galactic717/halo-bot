@@ -6,8 +6,7 @@ import { pathInBox, putInBox } from './boxfile.ts';
  * Long reference material lives on disk in the bot's own box, not in the system prompt.
  *
  * Ported from Grok Bot, which keeps `/home/box/reference/app-ui.md` and `debugging-the-box.md` on the
- * box and points at them from one line of prompt (docs/GROK_BOT_0.24_0.27_TEARDOWN.md §11.3). The
- * reason is ours twice over: a local model with an 8k window cannot afford four thousand tokens of
+ * box and points at them from one line of prompt. The reason is ours twice over: a local model with an 8k window cannot afford four thousand tokens of
  * troubleshooting text it needs twice a month, and the bot already has Read.
  */
 
