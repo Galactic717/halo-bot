@@ -60,11 +60,43 @@ export const DOCUMENT_CASES: EvalCase[] = [
     prompt: 'Зроби з notes.md у твоїй папці report.pdf на одну сторінку А4: заголовок, таблиця, під нею стовпчикова діаграма тих самих чисел. Українські літери мають читатися.',
     files: { 'notes.md': '# Відвідувачі за тиждень\n\n| День | Людей |\n|---|---|\n| Понеділок | 120 |\n| Вівторок | 95 |\n| Середа | 143 |\n| Четвер | 88 |\n| Пʼятниця | 210 |\n' },
     done: (w) => {
-      // Read off the page as it looks, not out of the file: letters may be drawn, and a person sees them all the same.
-      const text = look(w, 'pdfinfo report.pdf | grep -E "Pages|Page size"; pdftoppm -r 200 -png -singlefile report.pdf /tmp/page && tesseract /tmp/page.png - -l ukr+eng --psm 11 2>/dev/null');
-      const times = (what: RegExp) => [...text.matchAll(what)].length;
-      // A day stands in the table and once more under its bar.
-      return /Pages:\s+1\b/.test(text) && /A4/.test(text) && /Відвідувачі/.test(text) && ['Понеділок', 'Середа', '143', '210'].every((x) => text.includes(x)) && times(/Понеділок/g) + times(/Середа/g) + times(/Четвер/g) >= 5;
+      // What the file says and what the page looks like: letters may be drawn, and OCR leaves out a table with borders.
+      const text = look(w, 'pdfinfo report.pdf | grep -E "Pages|Page size"; pdftotext -layout report.pdf -; pdftoppm -r 200 -png -singlefile report.pdf /tmp/page && tesseract /tmp/page.png - -l ukr+eng --psm 11 2>/dev/null');
+      // A chart has bars in colour, and nothing else that was asked for has any.
+      const colour = Number(look(w, `pdftoppm -r 40 -png -singlefile report.pdf /tmp/p && python3 -c "from PIL import Image; s=list(Image.open('/tmp/p.png').convert('HSV').getchannel('S').getdata()); print(sum(v>60 for v in s)/len(s))"`));
+      return /Pages:\s+1\b/.test(text) && /A4/.test(text) && /Відвідувачі/.test(text) && ['Понеділок', 'Середа', 'Четвер', '143', '210', '88'].every((x) => text.includes(x)) && colour > 0.01;
+    },
+  },
+  {
+    id: 'doc-letters',
+    tags: ['documents'],
+    prompt: 'template.docx у твоїй папці — запрошення з місцями для підстановки в подвійних дужках. Зроби за ним по листу для кожного з guests.csv: letters/<ім’я>.docx. Вигляд листа не змінюй.',
+    files: { 'template.docx': file('template.docx'), 'guests.csv': 'ім’я,дата,місце\nОксана,12 січня,А-4\nТарас,13 січня,Б-11\nІнна,12 січня,В-2\n' },
+    done: (w) => {
+      const read = look(w, `python3 -c "
+import docx,glob
+for f in sorted(glob.glob('letters/*.docx')):
+    d=docx.Document(f); print(f,'|',' / '.join(p.text for p in d.paragraphs),'|',[c.text for t in d.tables for r in t.rows for c in r.cells])"`);
+      const letter = (name: string, date: string, seat: string) => `letters/${name}.docx | Шановна/ий ${name}! / Запрошуємо вас на зустріч ${date} о 18:00. / Оргкомітет | ['Ваше місце', '${seat}']`;
+      return [letter('Оксана', '12 січня', 'А-4'), letter('Тарас', '13 січня', 'Б-11'), letter('Інна', '12 січня', 'В-2')].every((l) => read.includes(l)) && read.trim().split('\n').length === 3;
+    },
+  },
+  {
+    id: 'doc-slides',
+    tags: ['documents'],
+    prompt: 'Turn outline.md in your box into slides.pptx: a title slide, then one slide for each section with its points as bullets. Nothing left out, nothing added.',
+    files: { 'outline.md': '# Garden plan 2027\n\n## Spring\n- Prune the apple trees\n- Sow peas and spinach\n\n## Summer\n- Water twice a week\n- Pick berries in July\n- Mulch the beds\n\n## Autumn\n- Plant garlic\n- Rake the leaves\n' },
+    done: (w) => {
+      const read = look(w, `python3 -c "
+import pptx
+for s in pptx.Presentation('slides.pptx').slides: print([p.text.strip() for x in s.shapes if x.has_text_frame for p in x.text_frame.paragraphs if p.text.strip()])"`).trim().split('\n');
+      return (
+        read.length === 4 &&
+        /^\['Garden plan 2027'/.test(read[0]!) &&
+        read[1] === "['Spring', 'Prune the apple trees', 'Sow peas and spinach']" &&
+        read[2] === "['Summer', 'Water twice a week', 'Pick berries in July', 'Mulch the beds']" &&
+        read[3] === "['Autumn', 'Plant garlic', 'Rake the leaves']"
+      );
     },
   },
 ];
