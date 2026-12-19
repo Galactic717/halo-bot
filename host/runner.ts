@@ -6,7 +6,7 @@ import { Approvals, type HeldCall } from './approvals.ts';
 import { AuditLog } from './audit.ts';
 import { approvalScope } from './commands.ts';
 import { canSee, estimateTokens, fitHistory, helperOf, repairHistory } from './context.ts';
-import { asksForWork, isAllWell, isEcho, isNothingNew, isPromise, isRemark } from './delivery.ts';
+import { asksForWork, isAllWell, isJob, isEcho, isNothingNew, isPromise, isRemark } from './delivery.ts';
 import { fenceContent, fenceToolResult } from './fence.ts';
 import { isSummary, textTokens } from './history.ts';
 import { boxState, neverOpened, whatIsGone, whatIsNew, writtenSince } from './leftovers.ts';
@@ -531,7 +531,7 @@ export class Runner implements RunnerPort {
     try {
       if (item.kind === 'resume') this.prepareResume(turn);
       else this.appendUser(key, item);
-      await this.openSkill(turn);
+      await this.openSkill(turn, this.unstarted(turn));
       outcome = await this.work(turn);
     } catch (error) {
       outcome = turn.abort.signal.aborted ? this.stopped(turn) : this.failed(turn, error);
@@ -565,7 +565,12 @@ export class Runner implements RunnerPort {
       // A question ends the turn: their answer arrives as the next message.
       if (turn.asked) return this.finished(turn);
       // Something new to do is something new to check.
-      if (this.readInbox(turn)) checked = !this.compact(turn.agent);
+      const added = this.readInbox(turn);
+      if (added !== undefined) {
+        checked = !this.compact(turn.agent);
+        await this.openSkill(turn, added);
+        if (signal.aborted) return this.stopped(turn);
+      }
 
       const result = await this.callModel(turn);
       if (signal.aborted) return this.stopped(turn);
@@ -861,28 +866,36 @@ export class Runner implements RunnerPort {
    *
    * A local server mostly keeps one conversation in its cache, and the question takes its place: after it the
    * whole conversation is read again. At 26,000 tokens that made 10 s of every answer that had taken 1. So once there
-   * is something to read again, only a request to do something is worth the question.
+   * is something to read again, only a job is worth the question.
    */
-  private async openSkill(turn: Turn): Promise<void> {
-    if (turn.kind !== 'user' || !this.compact(turn.agent)) return;
+  private async openSkill(turn: Turn, request: string): Promise<void> {
+    if (!request.trim() || !this.compact(turn.agent)) return;
     const skills = this.skills(turn.agent.id).list();
     if (skills.length === 0) return;
-    if (!asksForWork(turn.request) && estimateTokens(this.historyOf(turn)) > SHORT_TALK) return;
+    // Without the message itself: nobody has read that yet, however much is pasted into it.
+    if (!isJob(request) && estimateTokens(this.historyOf(turn).slice(0, -1)) > SHORT_TALK) return;
     const { signal } = turn.abort;
     let skill: Skill | undefined;
     try {
-      skill = await chooseSkill(helperOf(providerFor(this.store.getSettings().provider, turn.agent)), skills, turn.request, signal);
+      skill = await chooseSkill(helperOf(providerFor(this.store.getSettings().provider, turn.agent)), skills, request, signal);
     } catch (error) {
       // A job without its skill is the job as it was before there were any.
-      log('warn', 'skill.not_chosen', { agentId: turn.agent.id, error: String((error as Error)?.message ?? error) });
+      if (!signal.aborted) log('warn', 'skill.not_chosen', { agentId: turn.agent.id, error: String((error as Error)?.message ?? error) });
     }
     if (!skill || signal.aborted) return;
-    // Still in front of the model from a message or two ago.
-    if (this.historyOf(turn).some((m) => m.role === 'tool' && m.name === 'ReadSkill' && String(m.content).includes(`# ${skill.name}\n> `))) return;
-    const call = { id: `skill_${Date.now()}`, name: 'ReadSkill', args: { name: skill.name } };
+    // Still in front of the model from a message or two ago, and whole: old results are cut to their first lines.
+    if (this.historyOf(turn).some((m) => m.role === 'tool' && m.name === 'ReadSkill' && String(m.content).includes(skill.body))) return;
+    const call = { id: `skill_${randomUUID()}`, name: 'ReadSkill', args: { name: skill.id } };
     this.appendAssistant(turn, { text: '', toolCalls: [call] });
     const { output, shipped } = await this.executeTool(turn, call);
     this.store.appendLlm(turn.historyId, { role: 'tool', tool_call_id: call.id, name: call.name, content: fenceToolResult(call.name, output, shipped) }, turn.historySuffix);
+  }
+
+  /** What the turn was asked for, when nothing has been done about it yet. A turn taken up again may be one that never began. */
+  private unstarted(turn: Turn): string {
+    if (turn.kind === 'user') return turn.request;
+    const last = turn.kind === 'resume' ? this.historyOf(turn).at(-1) : undefined;
+    return last?.role === 'user' && !String(last.content).startsWith('[') ? String(last.content) : '';
   }
 
   private prepareResume(turn: Turn) {
@@ -890,10 +903,10 @@ export class Runner implements RunnerPort {
     if (last && last.role !== 'user') this.appendNote(turn, 'The user asked you to carry on from where you stopped. Finish what is open.');
   }
 
-  /** What the user wrote since the last step goes in before the next one, as an instruction that counts. */
-  private readInbox(turn: Turn): boolean {
+  /** What the user wrote since the last step goes in before the next one, as an instruction that counts. Gives back their words. */
+  private readInbox(turn: Turn): string | undefined {
     const notes = this.inboxes.get(turn.key);
-    if (!notes?.length) return false;
+    if (!notes?.length) return undefined;
     this.inboxes.delete(turn.key);
     for (const note of notes) {
       this.appendUser(turn.key, note, true);
@@ -906,7 +919,7 @@ export class Runner implements RunnerPort {
     turn.draft = '';
     turn.draftHolds = true;
     turn.onlyLook = false;
-    return true;
+    return notes.flatMap((n) => (n.kind === 'user' ? [n.text] : [])).join('\n');
   }
 
   /**
@@ -1057,7 +1070,7 @@ export class Runner implements RunnerPort {
         .filter((r) => r.agentId === agent.id)
         .map((r) => `${r.name} — ${describeTriggers(r.triggers)}${r.enabled ? '' : ' (disabled)'}`),
       // Shortened: twenty skills of 1,000 characters of description each would be most of a small model's prompt.
-      skills: this.skills(agent.id).list().map((s) => `${s.name} — ${s.description.length > 200 ? `${s.description.slice(0, 197).trimEnd()}...` : s.description}`),
+      skills: this.skills(agent.id).list().map((s) => `${s.name} — ${s.description.length > 300 ? `${s.description.slice(0, 297).trimEnd()}...` : s.description}`),
       channels: this.store
         .listChannels()
         .filter((c) => c.memberIds.includes(agent.id))

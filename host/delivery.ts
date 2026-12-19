@@ -65,6 +65,17 @@ export function asksForWork(request: string): boolean {
   return WORK_ENGLISH.test(request) || WORK_SLAVIC.test(request);
 }
 
+/**
+ * Whether the words give the bot a job: something to make or change, or something to work out of a text or of
+ * numbers. Wider than `asksForWork`, which decides what a bot may touch; this decides whether a skill is worth looking for.
+ */
+export function isJob(request: string): boolean {
+  return asksForWork(request) || WORK_OUT.test(request);
+}
+
+const WORK_OUT =
+  /(?<!\p{L})(?:summari[sz]e|sum up|count|calculate|compute|add up|analy[sz]e|extract|compare|query|порахуй|підрахуй|обчисли|підсумуй|узагальни|проаналізуй|порівняй|витягни|вичитай|посчитай|подсчитай|вычисли|подытожь|обобщи|проанализируй|сравни|извлеки)(?:те)?(?!\p{L})/iu;
+
 // In English the same word is a thing as well ("what happened to the build"), so it counts where an order
 // is given: at the start of a clause, after "and", "please", "you".
 const WORK_ENGLISH =

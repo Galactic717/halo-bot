@@ -20,6 +20,7 @@ export const SKILL_TOOLS: Tool[] = [
     },
     surface: 'agent_write',
     async run(ctx, args) {
+      if (ctx.skills.read(str(args.name))?.builtIn) return { output: `${str(args.name)} comes with Halo and stays as it is. Save yours under another name.`, isError: true };
       const skill = ctx.skills.write(str(args.name), str(args.description), str(args.body));
       ctx.systemEvent({ kind: 'note', label: 'Saved skill', chip: skill.name });
       return { output: `Saved skill "${skill.name}".` };

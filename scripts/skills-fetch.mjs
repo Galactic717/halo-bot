@@ -9,10 +9,10 @@
  * GitHub changes nothing here until somebody moves the commit, reads the difference, and fetches again.
  * host/skills.test.ts holds every file in skills/ to these hashes.
  *
- * Skills Halo wrote itself are in SOURCES.json as { "source": "halo" } and are not fetched.
+ * Skills Halo wrote itself are in SOURCES.json as { "source": "halo" }: not fetched, and not held to a hash.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const ROOT = 'skills';
@@ -31,21 +31,31 @@ async function get(url) {
 }
 
 let problems = 0;
+const problem = (what) => {
+  console.log(`  ${what}`);
+  problems += 1;
+};
+if (checkOnly) {
+  for (const entry of readdirSync(ROOT, { withFileTypes: true })) if (entry.isDirectory() && !sources[entry.name]) problem(`NOT LISTED  ${entry.name}`);
+}
 for (const [name, source] of Object.entries(sources)) {
   if (source.source === 'halo') continue;
   const dir = join(ROOT, name);
   if (checkOnly) {
     for (const [file, hash] of Object.entries(source.files ?? {})) {
       const path = join(dir, file);
-      if (!existsSync(path) || sha(readFileSync(path)) !== hash) {
-        console.log(`  CHANGED  ${name}/${file}`);
-        problems += 1;
-      }
+      if (!existsSync(path) || sha(readFileSync(path)) !== hash) problem(`CHANGED  ${name}/${file}`);
+    }
+    const there = existsSync(dir) ? readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => !f.isDirectory()) : [];
+    for (const f of there) {
+      const file = join(f.parentPath, f.name).slice(dir.length + 1).replaceAll('\\', '/');
+      if (!source.files?.[file]) problem(`NOT LISTED  ${name}/${file}`);
     }
     continue;
   }
   if (!/^[0-9a-f]{40}$/.test(source.commit)) throw new Error(`${name}: a commit is 40 hex characters, not ${source.commit}`);
   const tree = JSON.parse(await get(`https://api.github.com/repos/${source.repo}/git/trees/${source.commit}?recursive=1`));
+  if (tree.truncated) throw new Error(`${name}: GitHub cut the list of files of ${source.repo} short, and a file may be missing`);
   const prefix = `${source.path.replace(/\/$/, '')}/`;
   const wanted = tree.tree.filter((item) => item.type === 'blob' && item.path.startsWith(prefix) && !(source.skip ?? []).some((skip) => item.path.slice(prefix.length).startsWith(skip)));
   if (!wanted.some((item) => item.path === `${prefix}SKILL.md`)) throw new Error(`${name}: no SKILL.md under ${source.path} at ${source.commit}`);
@@ -68,7 +78,7 @@ for (const [name, source] of Object.entries(sources)) {
   console.log(`  ${name}: ${Object.keys(files).length} files from ${source.repo}@${source.commit.slice(0, 7)}`);
 }
 if (checkOnly) {
-  console.log(problems ? `${problems} file(s) differ from what was fetched.` : 'Every fetched skill is as it was fetched.');
+  console.log(problems ? `${problems} difference(s) from what was fetched.` : 'Every fetched skill is as it was fetched.');
   process.exit(problems ? 1 : 0);
 }
 writeFileSync(SOURCES, `${JSON.stringify(sources, null, 2)}\n`);
