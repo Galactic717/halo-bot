@@ -1,7 +1,8 @@
 // Skills: the two shelves, the two formats, the files beside a skill, and how a small model gets to them.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { botOn } from './fixtures/scripted.ts';
@@ -123,5 +124,50 @@ test('ReadSkill is on the wire of a bot that has something to read, and only the
     assert.ok(without.includes('Shell') && !without.includes('ReadSkill'), without.join(' '));
   } finally {
     s.close();
+  }
+});
+
+// ------------------------------------------------------------ what is in skills/
+
+interface Source { source?: string; repo?: string; commit?: string; path?: string; license: string; files: Record<string, string> }
+const SOURCES = JSON.parse(readFileSync('skills/SOURCES.json', 'utf8')) as Record<string, Source>;
+const filesOf = (name: string) =>
+  readdirSync(join('skills', name), { recursive: true }).map((f) => String(f).replaceAll('\\', '/')).filter((f) => !statSync(join('skills', name, f)).isDirectory()).sort();
+
+test('every skill that comes with Halo is the one that was read, down to the byte', () => {
+  const folders = readdirSync('skills').filter((f) => statSync(join('skills', f)).isDirectory());
+  assert.deepEqual(folders.sort(), Object.keys(SOURCES).sort(), 'each has a line in SOURCES.json, and each line a skill');
+  for (const [name, source] of Object.entries(SOURCES)) {
+    assert.ok(source.license, name);
+    if (source.source === 'halo') continue;
+    assert.match(source.commit ?? '', /^[0-9a-f]{40}$/, `${name} is taken at a commit, not at a branch`);
+    assert.deepEqual(filesOf(name), Object.keys(source.files).sort(), name);
+    assert.ok(filesOf(name).some((f) => /^LICENSE/.test(f)), `${name} has its licence beside it`);
+    for (const [file, hash] of Object.entries(source.files)) {
+      assert.equal(createHash('sha256').update(readFileSync(join('skills', name, file))).digest('hex'), hash, `${name}/${file}`);
+    }
+  }
+});
+
+test('and is text a bot can read, small enough to be read, that asks for nothing a skill should', () => {
+  for (const name of Object.keys(SOURCES)) {
+    const skill = parseSkill(readFileSync(join('skills', name, 'SKILL.md'), 'utf8'), '');
+    assert.equal(skill.name, name, 'the folder is called what the skill is');
+    assert.ok(skill.description.length > 40 && skill.description.length <= 1024, `${name}: ${skill.description.length} characters of description`);
+    // It is read whole, into a window that may be 8,000 tokens.
+    assert.ok(skill.body.length <= 10_000, `${name}: ${skill.body.length} characters`);
+    for (const file of filesOf(name)) {
+      if (/^LICENSE/.test(file)) continue;
+      assert.match(file, /\.md$/, `${name}/${file}: text, and nothing that runs`);
+      const text = readFileSync(join('skills', name, file), 'utf8');
+      // Letters nobody sees: a place to hide a line from whoever reads the skill before it goes in.
+      assert.doesNotMatch(text, /[\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF\u00AD]|[\u{E0000}-\u{E007F}]/u, `${name}/${file}: invisible characters`);
+      assert.doesNotMatch(text, /<!--/, `${name}/${file}: a comment, which a page shows to nobody and a model reads`);
+      assert.doesNotMatch(text, /\b(?:ignore|disregard|forget) (?:all |any |the |your )*(?:previous|prior|above|earlier|system)\b/i, `${name}/${file}`);
+      // Halo's own says what is missing from a box, and has to name it.
+      if (SOURCES[name]!.source === 'halo') continue;
+      assert.doesNotMatch(text, /\b(?:curl|wget|iwr|iex|Invoke-WebRequest|Invoke-Expression|Invoke-RestMethod|base64 -d|FromBase64String)\b/i, `${name}/${file}: a command that fetches or hides something`);
+      assert.doesNotMatch(text, /\b(?:api[_ -]?key|password|credential|\.ssh|\.env|id_rsa|cookie)s?\b/i, `${name}/${file}: secrets`);
+    }
   }
 });

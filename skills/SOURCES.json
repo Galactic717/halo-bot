@@ -1,0 +1,28 @@
+{
+  "summarize-meeting": {
+    "repo": "phuryn/pm-skills",
+    "commit": "9af7bfd0bc47fdad43c2eaa7a43cd13918e7aaef",
+    "path": "pm-execution/skills/summarize-meeting",
+    "license": "MIT",
+    "licenseFile": "LICENSE",
+    "files": {
+      "LICENSE": "a2c922f9b81b4f40347ddfa79c38eda0f1278b5a6d108bd4099b4da254c774ee",
+      "SKILL.md": "4deabdd7f99c692ee800a80a4eaf6a688fb8873cdaaaea44b7f472499205f8e7"
+    }
+  },
+  "sql-queries": {
+    "repo": "phuryn/pm-skills",
+    "commit": "9af7bfd0bc47fdad43c2eaa7a43cd13918e7aaef",
+    "path": "pm-data-analytics/skills/sql-queries",
+    "license": "MIT",
+    "licenseFile": "LICENSE",
+    "files": {
+      "LICENSE": "a2c922f9b81b4f40347ddfa79c38eda0f1278b5a6d108bd4099b4da254c774ee",
+      "SKILL.md": "18da062d5171607dcaa31eb277be420560e061bdcb0c960201e86c7067e2e59a"
+    }
+  },
+  "box-powershell": {
+    "source": "halo",
+    "license": "MIT"
+  }
+}
