@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, powerMonitor, screen, shell, safeStorage, Notification, Tray, Menu, nativeImage, type Rectangle } from 'electron';
 import { join, basename, extname } from 'node:path';
 import { totalmem } from 'node:os';
-import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, copyFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, copyFileSync, statSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { Store } from '../host/store';
 import { Runner } from '../host/runner';
@@ -651,7 +651,7 @@ function registerIpc() {
     const skillsDir = join(store.agentDir(id), 'skills');
     const skills = existsSync(skillsDir)
       ? readdirSync(skillsDir)
-          .filter((f) => f.endsWith('.md'))
+          .filter((f) => f.endsWith('.md') && statSync(join(skillsDir, f)).isFile())
           .map((file) => ({ file, body: readFileSync(join(skillsDir, file), 'utf8') }))
       : [];
 
@@ -1015,7 +1015,7 @@ if (!app.requestSingleInstanceLock()) {
       emit({ type: 'computer', agentId, url: '', title: '', visible: true });
     };
     phone = new Phone(store, () => runner, emit);
-    runner = new Runner({ store, computer, emit, notify, mcp });
+    runner = new Runner({ store, computer, emit, notify, mcp, skillsDir: join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'skills') });
     // Asked of the kernel, not assumed: a missing helper or a failed label turns every box command
     // into a refusal, and the user should hear that from a banner before a bot hits it mid-task.
     void verifyConfinement(join(app.getPath('userData'), 'confinement-probe'), process.resourcesPath).then((result) => {

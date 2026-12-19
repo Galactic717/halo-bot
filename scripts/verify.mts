@@ -404,6 +404,7 @@ async function runJob(label: string, script: ScriptedTurn[], rejectTools: boolea
       .map((m) => m.text)
       .join('\n'),
     boxFile: (path) => (existsSync(join(box, path)) ? readFileSync(join(box, path), 'utf8') : null),
+    boxBytes: () => null,
     calls: history
       .filter((m) => m.role === 'assistant')
       .flatMap((m) => m.tool_calls ?? [])

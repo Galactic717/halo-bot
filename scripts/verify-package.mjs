@@ -91,6 +91,9 @@ const bundle = packed.filter((f) => /renderer\/assets\/.*\.js$/.test(f)).map(unp
 check(['react', 'react-dom', 'react-markdown', 'remark-gfm', 'scheduler', 'micromark'].every((name) => npm.includes(`## ${name} `)) && /Permission is hereby granted/.test(npm), 'the licences of the npm packages in the window', npm.slice(0, 300));
 check(bundle.length > 100_000 && !/\/\/ node_modules\//.test(unpacked('dist/main/main.cjs') + unpacked('dist/main/preload.cjs')), 'and none in the main process, which would need theirs too');
 check(/Rust/.test(text('LICENSES.rust.html')) && /Apache License/.test(text('LICENSES.rust.html')), "those of Rust's library, which is in the box helper");
+const listed = (dir) => readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name).slice(dir.length + 1).replaceAll('\\', '/')).sort();
+const shelf = join(app, 'resources', 'skills');
+check(existsSync(shelf) && listed(shelf).join() === listed('skills').join() && listed('skills').every((f) => readFileSync(join(shelf, f)).equals(readFileSync(join('skills', f)))), 'the skills as they are here, byte for byte, with the licence of each');
 check(text('LICENSE.electron.txt') !== '' && text('LICENSES.chromium.html') !== '', 'those of Electron and Chromium');
 
 console.log('\nThe switches in the program');

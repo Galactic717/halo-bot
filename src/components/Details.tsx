@@ -177,9 +177,9 @@ function RoutinesSection({
   );
 }
 
-/** What this bot has learned: skills it wrote itself or picked up from a demonstration. */
+/** What this bot has learned: skills it wrote itself or picked up from a demonstration, and the ones every bot comes with. */
 function SkillsSection({ agent }: { agent: Agent }) {
-  const [skills, setSkills] = useState<{ id: string; name: string; description: string; body: string }[]>([]);
+  const [skills, setSkills] = useState<{ id: string; name: string; description: string; body: string; builtIn?: boolean }[]>([]);
   const [open, setOpen] = useState<string | null>(null);
 
   const load = () => {
@@ -197,7 +197,7 @@ function SkillsSection({ agent }: { agent: Agent }) {
         </button>
       </div>
 
-      {skills.length === 0 && (
+      {skills.every((skill) => skill.builtIn) && (
         <p className="empty-note">
           Nothing learned yet. Open the computer, press Teach a task, and do it once — the bot writes the skill itself.
         </p>
@@ -211,16 +211,18 @@ function SkillsSection({ agent }: { agent: Agent }) {
               <span style={{ flex: 1, minWidth: 0, textAlign: 'left' }}>
                 <span className="routine__name">{skill.name}</span>
                 <br />
-                <span className="routine__when">{skill.description || 'no description'}</span>
+                <span className="routine__when">{`${skill.builtIn ? 'Comes with Halo. ' : ''}${skill.description || 'no description'}`}</span>
               </span>
             </button>
-            <button
-              className="icon-button"
-              aria-label={`Delete ${skill.name}`}
-              onClick={() => confirm(`Delete the skill "${skill.name}"?`) && void window.halo.deleteSkill(agent.id, skill.name).then(load)}
-            >
-              <TrashIcon />
-            </button>
+            {!skill.builtIn && (
+              <button
+                className="icon-button"
+                aria-label={`Delete ${skill.name}`}
+                onClick={() => confirm(`Delete the skill "${skill.name}"?`) && void window.halo.deleteSkill(agent.id, skill.name).then(load)}
+              >
+                <TrashIcon />
+              </button>
+            )}
           </div>
           {open === skill.id && <div className="skill-body">{skill.body}</div>}
         </div>

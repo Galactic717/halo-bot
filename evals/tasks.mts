@@ -13,6 +13,8 @@ export interface World {
   replies: string;
   /** Contents of a file in the bot's box, or null when it does not exist. */
   boxFile: (path: string) => string | null;
+  /** The same file byte for byte, for the mark at its start that `boxFile` leaves out. */
+  boxBytes: (path: string) => Uint8Array | null;
   /** Every tool the bot called, in order, with UseTool unwrapped to the tool it named. */
   calls: { name: string; args: Record<string, unknown> }[];
   /** Paths the fixture site served during the run: proof the bot opened the page, not guessed it. */

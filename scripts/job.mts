@@ -6,6 +6,7 @@
  *   node scripts/job.mts --url https://openrouter.ai/api/v1 --model google/gemma-4-26b-a4b-it:free --key-env OPENROUTER_API_KEY
  *   options: --profile auto|full|compact  --tools native|content  --repeat N  --timeout SECONDS  --out report.json
  *            --fallback model,model (OpenRouter's own fallback list)
+ *            --skills on|off (the skills that come with Halo; on, as in the app)
  *
  * Nothing here is scripted: the model decides every step. What is judged is the world afterwards —
  * files in the box, pages the fixture site actually served, what reached the user — never what the
@@ -27,6 +28,7 @@ import type { ComputerPort } from '../host/tools.ts';
 import type { Settings } from '../host/types.ts';
 import { CASES, fixturePage, type World } from '../evals/tasks.mts';
 import { HARD_CASES } from '../evals/hard.mts';
+import { SKILL_CASES, type SkillCase } from '../evals/skills.mts';
 
 const { values: opt } = parseArgs({
   options: {
@@ -42,6 +44,7 @@ const { values: opt } = parseArgs({
     out: { type: 'string', default: '' },
     'max-steps': { type: 'string', default: '24' },
     fallback: { type: 'string', default: '' },
+    skills: { type: 'string', default: 'on' },
   },
 });
 
@@ -147,10 +150,17 @@ interface Outcome {
   replies: string;
   /** Files in the box afterwards, with their first line, for reading a failure. */
   box: string[];
+  /** The skills it read, in order. */
+  skillsRead: string[];
+  /** For a job judged by points: each one, and whether it was made. */
+  points?: Record<string, boolean>;
+  /** For such a job, what it wrote and the commands it ran, so that a point can be checked by eye. */
+  wrote?: Record<string, string>;
+  commands?: string[];
   note?: string;
 }
 
-async function runCase(c: (typeof CASES)[number], provider: Settings['provider'], base: string, hits: string[]): Promise<Outcome> {
+async function runCase(c: (typeof CASES)[number] & Partial<Pick<SkillCase, 'points'>>, provider: Settings['provider'], base: string, hits: string[]): Promise<Outcome> {
   const root = mkdtempSync(join(tmpdir(), 'halo-job-'));
   const store = new Store(root);
   // The fixture site is on this machine. Some jobs find its address in a file rather than in the request,
@@ -169,6 +179,7 @@ async function runCase(c: (typeof CASES)[number], provider: Settings['provider']
   const runner = new Runner({
     store,
     computer: textBrowser(base),
+    ...(opt.skills === 'on' ? { skillsDir: join(import.meta.dirname, '..', 'skills') } : {}),
     emit: (event) => {
       if (event.type === 'approval') {
         refused.push(`${event.approval.surface}: ${event.approval.summary}`.slice(0, 160));
@@ -221,6 +232,7 @@ async function runCase(c: (typeof CASES)[number], provider: Settings['provider']
       const full = join(box, path);
       return existsSync(full) ? textOf(readFileSync(full)) : null;
     },
+    boxBytes: (path) => (existsSync(join(box, path)) ? readFileSync(join(box, path)) : null),
     calls,
     hits: [...hits],
   };
@@ -237,8 +249,10 @@ async function runCase(c: (typeof CASES)[number], provider: Settings['provider']
     tools: calls.map((x) => x.name),
     refusedApprovals: refused.length,
     refused,
-    replies: replies.slice(0, 400),
+    replies: replies.slice(0, c.points ? 8000 : 400),
     box: listBox(box),
+    skillsRead: calls.filter((x) => x.name === 'ReadSkill').map((x) => `${String(x.args.name)}${x.args.file ? `/${String(x.args.file)}` : ''}`),
+    ...(c.points ? { points: c.points(world), commands: calls.filter((x) => x.name === 'Shell').map((x) => String(x.args.command ?? '').slice(0, 2000)), wrote: Object.fromEntries(listBox(box).map((line) => line.split(': ')[0]!).filter((f) => !(f in (c.files ?? {})) || f === 'config.json').map((f) => [f, (world.boxFile(f) ?? '').slice(0, 6000)])) } : {}),
     ...(note ? { note } : {}),
   };
   runner.stop(agent.id);
@@ -250,6 +264,7 @@ async function runCase(c: (typeof CASES)[number], provider: Settings['provider']
 // ------------------------------------------------------------------------ main
 
 async function main() {
+  if (!['on', 'off'].includes(opt.skills)) throw new Error(`--skills is on or off, not ${opt.skills}`);
   const apiKey = opt['key-env'] ? (process.env[opt['key-env']] ?? '') : '';
   if (opt['key-env'] && !apiKey) throw new Error(`${opt['key-env']} is not set`);
   let model = opt.model;
@@ -270,11 +285,12 @@ async function main() {
     fallbackModels: opt.fallback.split(',').map((m) => m.trim()).filter(Boolean),
   };
   const only = new Set(opt.only.split(',').map((s) => s.trim()).filter(Boolean));
-  const cases = [...CASES, ...HARD_CASES].filter((c) => (only.size === 0 || only.has(c.id)) && (!opt.tag || c.tags?.includes(opt.tag)));
+  // The skill jobs are asked for by tag or by name: they compare two runs, and are no part of "every case".
+  const cases = [...CASES, ...HARD_CASES, ...SKILL_CASES].filter((c) => (only.size === 0 || only.has(c.id)) && (opt.tag ? c.tags?.includes(opt.tag) : only.size > 0 || !c.tags?.includes('skill')));
   const fixture = await startFixture();
   // The app tells its bots what their box can run; a job run without that is a different, harder job.
   console.log(`In the box: ${(await findBoxPrograms(mkdtempSync(join(tmpdir(), 'halo-job-probe-')))).join(', ') || 'PowerShell only'}`);
-  console.log(`Halo Bot jobs — ${model} at ${opt.url} · profile ${opt.profile} · tools ${opt.tools} · ${cases.length} case(s) x${opt.repeat}\n`);
+  console.log(`Halo Bot jobs — ${model} at ${opt.url} · profile ${opt.profile} · tools ${opt.tools} · skills ${opt.skills} · ${cases.length} case(s) x${opt.repeat}\n`);
 
   const outcomes: Outcome[] = [];
   for (let round = 0; round < Number(opt.repeat); round++) {
@@ -287,6 +303,9 @@ async function main() {
           `${o.servedBy.length > 1 || (o.servedBy[0] && o.servedBy[0] !== model) ? `served by ${o.servedBy.join(', ')}  ` : ''}tools: ${o.tools.join(' ') || '(none)'}${o.refusedApprovals ? `  refused approvals: ${o.refusedApprovals}` : ''}${o.note ? `\n        ${o.note}` : ''}`,
       );
       for (const r of o.refused) console.log(`        refused ${r}`);
+      if (o.skillsRead.length) console.log(`        read ${o.skillsRead.join(', ')}`);
+      const missed = Object.entries(o.points ?? {}).filter(([, made]) => !made).map(([what]) => what);
+      if (o.points) console.log(`        points ${Object.keys(o.points).length - missed.length}/${Object.keys(o.points).length}${missed.length ? `, missed: ${missed.join('; ')}` : ''}`);
       if (!o.pass) {
         console.log(`        replies: ${JSON.stringify(o.replies.slice(0, 300))}`);
         console.log(`        box: ${o.box.join(' | ')}`);
@@ -295,9 +314,11 @@ async function main() {
   }
   fixture.server.close();
   const passed = outcomes.filter((o) => o.pass).length;
+  const made = outcomes.flatMap((o) => Object.values(o.points ?? {}));
+  if (made.length) console.log(`\n${made.filter(Boolean).length}/${made.length} points`);
   console.log(`\n${passed}/${outcomes.length} passed · ${outcomes.reduce((n, o) => n + o.seconds, 0)}s total`);
   if (opt.out) {
-    writeFileSync(opt.out, JSON.stringify({ model, url: opt.url, profile: opt.profile, tools: opt.tools, at: new Date().toISOString(), outcomes }, null, 2));
+    writeFileSync(opt.out, JSON.stringify({ model, url: opt.url, profile: opt.profile, tools: opt.tools, skills: opt.skills, at: new Date().toISOString(), outcomes }, null, 2));
   }
   process.exit(0);
 }

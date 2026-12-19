@@ -185,7 +185,7 @@ ${channels.length ? `Rooms you can post into: ${channels.join(', ')}` : ''}
 # Routines and skills
 Routines fire on a schedule; skills are recipes you look up when they apply.
 Routines: ${routines.length ? routines.join(', ') : '(none yet)'}
-Skills: ${skills.length ? skills.join('; ') : '(none yet)'}
+Skills: ${skills.length ? `when one fits the job, ReadSkill it before you start, and follow it.\n${skills.map((s) => `- ${s}`).join('\n')}` : '(none yet)'}
 When the user says "do this every week/day/morning", save it with CreateRoutine instead of promising to remember.
 When you work out how to do something you will be asked for again, save it with SaveSkill, then ReadSkill it next time.
 
@@ -229,7 +229,7 @@ Approvals are ${settings.autoReview ? 'on' : 'off'}; execution on the user's com
  * all here, and the gate enforces them whatever the prompt says.
  */
 export function buildCompactPrompt(input: PromptInput): string {
-  const { agent, settings, memory, teammates, routines, channel } = input;
+  const { agent, settings, memory, teammates, routines, skills, channel } = input;
   // The date, not the time: the system prompt is the front of every request, and a clock that ticks
   // inside it made a local server re-read the whole conversation on every step. The time is on each
   // message instead.
@@ -265,7 +265,11 @@ ${fenceRulesShort()}
 
 ${languageSection(settings.replyLanguage)}
 ${personaSection(agent.personaId, agent.persona)}
-
+${skills.length ? `
+# Skills
+How to do some jobs, written down. When one fits the job, ReadSkill it before you start, and follow it.
+${skills.map((s) => `- ${s}`).join('\n')}
+` : ''}
 # Memory
 ${memory.trim() || '(empty)'}
 ${mates.length ? `

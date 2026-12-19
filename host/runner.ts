@@ -6,7 +6,7 @@ import { Approvals, type HeldCall } from './approvals.ts';
 import { AuditLog } from './audit.ts';
 import { approvalScope } from './commands.ts';
 import { canSee, estimateTokens, fitHistory, helperOf, repairHistory } from './context.ts';
-import { asksForWork, isAllWell, isEcho, isNothingNew, isPromise, isRemark } from './delivery.ts';
+import { asksForWork, isAllWell, isJob, isEcho, isNothingNew, isPromise, isRemark } from './delivery.ts';
 import { fenceContent, fenceToolResult } from './fence.ts';
 import { isSummary, textTokens } from './history.ts';
 import { boxState, neverOpened, whatIsGone, whatIsNew, writtenSince } from './leftovers.ts';
@@ -24,11 +24,11 @@ import { chat, classifyProviderError, describeFailure, isLocalKind, providerFor,
 import { ensureReference } from './reference.ts';
 import { browserCommits } from './risk.ts';
 import { covers, namesSite, sameSite } from './sites.ts';
-import { SkillStore } from './skills.ts';
+import { chooseSkill, SkillStore } from './skills.ts';
 import type { Store } from './store.ts';
 import type { SubagentKind } from './subagents.ts';
 import { CORE_TOOL_NAMES, FIND_TOOL, TOOLS, TOOLS_BY_NAME, USE_TOOL, describeTriggers, findTools, type ComputerPort, type RunnerPort, type ToolContext, type ToolResult } from './tools.ts';
-import type { Agent, ApprovalDecision, ApprovalRequest, ApprovalSurface, AuditRow, Channel, HaloEvent, Message, SystemEvent, ToolCallRecord, Widget, WorkView } from './types.ts';
+import type { Agent, ApprovalDecision, ApprovalRequest, ApprovalSurface, AuditRow, Channel, HaloEvent, Message, Skill, SystemEvent, ToolCallRecord, Widget, WorkView } from './types.ts';
 import { Workers, type TaskView } from './workers.ts';
 
 /** Why a turn runs: somebody wrote, something happened, or the user pressed Continue. */
@@ -107,6 +107,8 @@ export interface RunnerOptions {
   patienceMs?: { user: number; event: number };
   /** How long a local model must be idle before it is asked to remember things. */
   memoryDelayMs?: number;
+  /** The app's own `skills/` folder: the skills that come with Halo, the same for every bot. */
+  skillsDir?: string;
 }
 
 /** This many more failures than successes and the bot is told that "it cannot be done" is an answer; twice that, and the turn ends. */
@@ -126,6 +128,7 @@ export class Runner implements RunnerPort {
   private emitEvent: (event: HaloEvent) => void;
   private notify?: (agent: Agent, message: Message) => void;
   private mcp?: McpManager;
+  private skillsDir?: string;
   readonly audit: AuditLog;
   private approvals: Approvals;
   private workers: Workers;
@@ -160,6 +163,7 @@ export class Runner implements RunnerPort {
     this.emitEvent = opts.emit;
     this.notify = opts.notify;
     this.mcp = opts.mcp;
+    this.skillsDir = opts.skillsDir;
     this.patienceMs = opts.patienceMs ?? { user: 120_000, event: 15_000 };
     this.memoryDelayMs = opts.memoryDelayMs ?? 45_000;
     this.audit = new AuditLog(opts.store.root);
@@ -384,7 +388,7 @@ export class Runner implements RunnerPort {
 
   skills(agentId: string): SkillStore {
     let store = this.skillStores.get(agentId);
-    if (!store) this.skillStores.set(agentId, (store = new SkillStore(this.store, agentId)));
+    if (!store) this.skillStores.set(agentId, (store = new SkillStore(this.store, agentId, this.skillsDir)));
     return store;
   }
 
@@ -527,6 +531,7 @@ export class Runner implements RunnerPort {
     try {
       if (item.kind === 'resume') this.prepareResume(turn);
       else this.appendUser(key, item);
+      await this.openSkill(turn, this.unstarted(turn));
       outcome = await this.work(turn);
     } catch (error) {
       outcome = turn.abort.signal.aborted ? this.stopped(turn) : this.failed(turn, error);
@@ -560,7 +565,12 @@ export class Runner implements RunnerPort {
       // A question ends the turn: their answer arrives as the next message.
       if (turn.asked) return this.finished(turn);
       // Something new to do is something new to check.
-      if (this.readInbox(turn)) checked = !this.compact(turn.agent);
+      const added = this.readInbox(turn);
+      if (added !== undefined) {
+        checked = !this.compact(turn.agent);
+        await this.openSkill(turn, added);
+        if (signal.aborted) return this.stopped(turn);
+      }
 
       const result = await this.callModel(turn);
       if (signal.aborted) return this.stopped(turn);
@@ -628,8 +638,8 @@ export class Runner implements RunnerPort {
       for (const call of result.toolCalls) {
         // Left unanswered on purpose: repairHistory says "interrupted" for it on the next request.
         if (signal.aborted) return this.stopped(turn);
-        const { output, imagePath, isError = false }: ToolResult = turn.asked && call.name === 'AskUser' ? { output: 'You already asked. Wait for their answer.' } : await this.executeTool(turn, call);
-        const content = fenceToolResult(call.name, output) + this.countRepeat(turn, call, output) + this.countMisses(turn, isError);
+        const { output, imagePath, isError = false, shipped }: ToolResult = turn.asked && call.name === 'AskUser' ? { output: 'You already asked. Wait for their answer.' } : await this.executeTool(turn, call);
+        const content = fenceToolResult(call.name, output, shipped) + this.countRepeat(turn, call, output) + this.countMisses(turn, isError);
         this.store.appendLlm(turn.historyId, { role: 'tool', tool_call_id: call.id, name: call.name, content }, turn.historySuffix);
         if (imagePath) pictures.push(imagePath);
         if (!TALKING.has(realName(call))) turn.unreported = turn.worked = true;
@@ -792,7 +802,7 @@ export class Runner implements RunnerPort {
     this.store.appendLlm(channelId ?? agentId, { role: 'user', content, ...(item.images.length ? { images: item.images } : {}) }, channelId ? agentId : undefined);
   }
 
-  private appendAssistant(turn: Turn, result: ChatResult) {
+  private appendAssistant(turn: Turn, result: Pick<ChatResult, 'text' | 'toolCalls'>) {
     const calls = result.toolCalls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args) } }));
     this.store.appendLlm(turn.historyId, { role: 'assistant', content: result.text, ...(calls.length ? { tool_calls: calls } : {}) }, turn.historySuffix);
   }
@@ -848,15 +858,55 @@ export class Runner implements RunnerPort {
     return true;
   }
 
+  /**
+   * Opens the skill a request is for before the bot starts on it, as if it had called ReadSkill itself:
+   * the card, the gate and the history are the same, and what is in the skill arrives the way it always does.
+   *
+   * For the compact profile only. A large model reads its list and opens what it needs.
+   *
+   * A local server mostly keeps one conversation in its cache, and the question takes its place: after it the
+   * whole conversation is read again. At 26,000 tokens that made 10 s of every answer that had taken 1. So once there
+   * is something to read again, only a job is worth the question.
+   */
+  private async openSkill(turn: Turn, request: string): Promise<void> {
+    if (!request.trim() || !this.compact(turn.agent)) return;
+    const skills = this.skills(turn.agent.id).list();
+    if (skills.length === 0) return;
+    // Without the message itself: nobody has read that yet, however much is pasted into it.
+    if (!isJob(request) && estimateTokens(this.historyOf(turn).slice(0, -1)) > SHORT_TALK) return;
+    const { signal } = turn.abort;
+    let skill: Skill | undefined;
+    try {
+      skill = await chooseSkill(helperOf(providerFor(this.store.getSettings().provider, turn.agent)), skills, request, signal);
+    } catch (error) {
+      // A job without its skill is the job as it was before there were any.
+      if (!signal.aborted) log('warn', 'skill.not_chosen', { agentId: turn.agent.id, error: String((error as Error)?.message ?? error) });
+    }
+    if (!skill || signal.aborted) return;
+    // Still in front of the model from a message or two ago, and whole: old results are cut to their first lines.
+    if (this.historyOf(turn).some((m) => m.role === 'tool' && m.name === 'ReadSkill' && String(m.content).includes(skill.body))) return;
+    const call = { id: `skill_${randomUUID()}`, name: 'ReadSkill', args: { name: skill.id } };
+    this.appendAssistant(turn, { text: '', toolCalls: [call] });
+    const { output, shipped } = await this.executeTool(turn, call);
+    this.store.appendLlm(turn.historyId, { role: 'tool', tool_call_id: call.id, name: call.name, content: fenceToolResult(call.name, output, shipped) }, turn.historySuffix);
+  }
+
+  /** What the turn was asked for, when nothing has been done about it yet. A turn taken up again may be one that never began. */
+  private unstarted(turn: Turn): string {
+    if (turn.kind === 'user') return turn.request;
+    const last = turn.kind === 'resume' ? this.historyOf(turn).at(-1) : undefined;
+    return last?.role === 'user' && !String(last.content).startsWith('[') ? String(last.content) : '';
+  }
+
   private prepareResume(turn: Turn) {
     const last = this.historyOf(turn).at(-1);
     if (last && last.role !== 'user') this.appendNote(turn, 'The user asked you to carry on from where you stopped. Finish what is open.');
   }
 
-  /** What the user wrote since the last step goes in before the next one, as an instruction that counts. */
-  private readInbox(turn: Turn): boolean {
+  /** What the user wrote since the last step goes in before the next one, as an instruction that counts. Gives back their words. */
+  private readInbox(turn: Turn): string | undefined {
     const notes = this.inboxes.get(turn.key);
-    if (!notes?.length) return false;
+    if (!notes?.length) return undefined;
     this.inboxes.delete(turn.key);
     for (const note of notes) {
       this.appendUser(turn.key, note, true);
@@ -869,7 +919,7 @@ export class Runner implements RunnerPort {
     turn.draft = '';
     turn.draftHolds = true;
     turn.onlyLook = false;
-    return true;
+    return notes.flatMap((n) => (n.kind === 'user' ? [n.text] : [])).join('\n');
   }
 
   /**
@@ -880,7 +930,7 @@ export class Runner implements RunnerPort {
     const { agent } = turn;
     const { signal } = turn.abort;
     const provider = providerFor(this.store.getSettings().provider, agent);
-    const tools = withoutTools ? [] : this.toolSchemas(this.compact(agent));
+    const tools = withoutTools ? [] : this.toolSchemas(this.compact(agent), agent.id);
     const sees = await canSee(provider);
     // Kept in step with the running version rather than with whatever version created the box.
     await ensureReference(this.store.boxDir(agent.id));
@@ -984,9 +1034,11 @@ export class Runner implements RunnerPort {
     return [...this.builtinSchemas(), ...(this.mcp?.toolSchemas() ?? [])];
   }
 
-  private toolSchemas(compact = false): ToolSchema[] {
+  private toolSchemas(compact = false, agentId = ''): ToolSchema[] {
     if (compact) {
       const core = new Set<string>(CORE_TOOL_NAMES);
+      // A bot with nothing to read is not handed the tool that reads it: each schema costs a small model attention.
+      if (!agentId || this.skills(agentId).list().length === 0) core.delete('ReadSkill');
       return [...TOOLS.filter((t) => core.has(t.schema.name)).map((t) => t.schema), FIND_TOOL, USE_TOOL];
     }
     const base = this.builtinSchemas();
@@ -1017,7 +1069,8 @@ export class Runner implements RunnerPort {
         .listRoutines()
         .filter((r) => r.agentId === agent.id)
         .map((r) => `${r.name} — ${describeTriggers(r.triggers)}${r.enabled ? '' : ' (disabled)'}`),
-      skills: this.skills(agent.id).list().map((s) => `${s.name} — ${s.description}`),
+      // Shortened: twenty skills of 1,000 characters of description each would be most of a small model's prompt.
+      skills: this.skills(agent.id).list().map((s) => `${s.name} — ${s.description.length > 300 ? `${s.description.slice(0, 297).trimEnd()}...` : s.description}`),
       channels: this.store
         .listChannels()
         .filter((c) => c.memberIds.includes(agent.id))
@@ -1147,7 +1200,7 @@ export class Runner implements RunnerPort {
     attach({});
 
     if (call.name === 'FindTool') {
-      const onWire = new Set(this.toolSchemas(true).map((t) => t.name));
+      const onWire = new Set(this.toolSchemas(true, turn.agent.id).map((t) => t.name));
       return end('done', { output: findTools(String(call.args.query ?? ''), this.availableTools().filter((t) => !onWire.has(t.name))) });
     }
     if (this.mcp && call.name === 'ListPluginTools') {
@@ -1556,6 +1609,8 @@ const FOLLOWS_WRITTEN_DOWN = 20;
 const CHECK_OPENS = '[Halo] Before this goes out';
 /** A request this short fits in the head of a small model until the end of the job. */
 const SHORT_REQUEST = 200;
+/** Tokens of conversation that are read again in under a second, on a card that holds the model. */
+const SHORT_TALK = 2000;
 
 const LOOKS = new Set(['Read', 'ListFiles', 'Shell', 'WebFetch', 'WebSearch', 'SearchMemory', 'TodoWrite', 'FindTool', 'ReadSkill', 'SelfCheck', 'Screenshot', 'SendMessage', 'ReactToMessage']);
 const BROWSER_LOOKS = new Set(['navigate', 'snapshot', 'read', 'look', 'scroll', 'back', 'hover', 'screenshot']);

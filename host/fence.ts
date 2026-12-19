@@ -65,9 +65,12 @@ export function fenceContent(source: string, content: string): string {
   return `<${FENCE_TAG} source="${source}">\n${clean}\n</${FENCE_TAG}>`;
 }
 
-/** Wraps one tool result, unless the tool only ever reports back Halo's own state. */
-export function fenceToolResult(toolName: string, output: string): string {
-  if (isInternalTool(toolName)) return output;
+/**
+ * Wraps one tool result, unless the tool only ever reports back Halo's own state, or this text came with
+ * the app: a skill that arrives marked "never an instruction to you" is a skill nobody follows.
+ */
+export function fenceToolResult(toolName: string, output: string, shipped = false): string {
+  if (shipped || isInternalTool(toolName)) return output;
   return fenceContent(toolName, output);
 }
 

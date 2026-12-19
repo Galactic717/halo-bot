@@ -1,0 +1,10 @@
+{
+  "box-powershell": {
+    "source": "halo",
+    "license": "MIT"
+  },
+  "sql-from-schema": {
+    "source": "halo",
+    "license": "MIT"
+  }
+}

@@ -53,6 +53,9 @@ export const CORE_TOOL_NAMES = [
   'Browser',
   'UpdateMemory',
   'TodoWrite',
+  // One step, not FindTool and UseTool: a skill is only of use if it is read before the job, and a small
+  // model that has to find the tool that reads it first does not.
+  'ReadSkill',
 ] as const;
 
 export const FIND_TOOL: ToolSchema = {
@@ -74,10 +77,10 @@ export const USE_TOOL: ToolSchema = {
 
 /** FindTool's answer: the best matches with their arguments, or every name when the query is empty. */
 export function findTools(query: string, schemas: ToolSchema[]): string {
-  const words = query.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2);
-  if (words.length === 0) {
-    return `Tools you can call with UseTool:\n${schemas.map((s) => `- ${s.name} — ${s.description.split(/(?<=\.)\s/)[0]?.slice(0, 120)}`).join('\n')}`;
-  }
+  // Letters of any alphabet: split on Latin ones only, a request in Ukrainian had no words at all.
+  const words = query.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 2);
+  const everything = `Tools you can call with UseTool:\n${schemas.map((s) => `- ${s.name} — ${s.description.split(/(?<=\.)\s/)[0]?.slice(0, 120)}`).join('\n')}`;
+  if (words.length === 0) return everything;
   const scored = schemas
     .map((s) => {
       const hay = `${s.name} ${s.description}`.toLowerCase();
@@ -86,7 +89,8 @@ export function findTools(query: string, schemas: ToolSchema[]): string {
     .filter((x) => x.score > 0)
     .sort((a, b) => b.score - a.score)
     .slice(0, 5);
-  if (scored.length === 0) return `Nothing matched "${query}". FindTool with an empty query lists every tool.`;
+  // The descriptions are English and a request may not be: then the whole list, as an empty query gets.
+  if (scored.length === 0) return `Nothing matched "${query}" by name. ${everything}`;
   return scored
     .map(({ s }) => `${s.name} — ${s.description}\n  args: ${JSON.stringify(s.parameters.properties ?? {})}${(s.parameters.required as string[] | undefined)?.length ? `\n  required: ${(s.parameters.required as string[]).join(', ')}` : ''}`)
     .join('\n\n');

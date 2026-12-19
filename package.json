@@ -112,6 +112,10 @@
       {
         "from": "build/halo-box.exe",
         "to": "halo-box.exe"
+      },
+      {
+        "from": "skills",
+        "to": "skills"
       }
     ],
     "publish": null
