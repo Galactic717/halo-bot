@@ -1,3 +1,4 @@
+import { shellLine } from './prompt.ts';
 import { fenceRulesShort } from './fence.ts';
 
 export type SubagentKind = 'browser' | 'research' | 'shell';
@@ -55,6 +56,6 @@ quote, or source. If the answer is not findable, say so instead of guessing.`;
 
   return `${shared}
 
-You work in the bot's box with the shell and the filesystem. Verify what you did — read the file back,
+You work in the bot's box with the shell and the filesystem. ${shellLine()} Verify what you did — read the file back,
 check the exit code — before reporting success.`;
 }

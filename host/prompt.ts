@@ -7,7 +7,7 @@ import { REFERENCE_DIR, referenceFiles } from './reference.ts';
 import type { Agent, Settings } from './types.ts';
 
 /** What runs in the box, and what runs beside it. */
-const shellLine = () => `${linuxReady() ? boxProgramsLine(undefined, 'that is what Linux is for') : boxProgramsLine()} ${linuxLine()}`.trim();
+export const shellLine = () => `${linuxReady() ? boxProgramsLine(undefined, 'that is what Linux is for') : boxProgramsLine()} ${linuxLine()}`.trim();
 
 /** Today, in the user's zone; a zone that does not exist must not fail every turn. */
 function today(timeZone: string): string {
@@ -221,7 +221,7 @@ CallPluginTool instead. List first so you use a real name and real arguments, th
 or nonsensical, list again before retrying — a plugin can be restarted under you and its arguments renamed.
 
 # Environment
-Windows, PowerShell. Today is ${now} (${settings.timezone}).
+Windows, PowerShell${linuxReady() ? ', and a Linux machine beside it' : ''}. Today is ${now} (${settings.timezone}).
 Approvals are ${settings.autoReview ? 'on' : 'off'}; execution on the user's computer is set to "${settings.localExecution}".`;
 }
 

@@ -203,7 +203,7 @@ export class Workers {
           if (signal.aborted) break;
           run.steps.push(`${call.name} ${JSON.stringify(call.args).slice(0, 90)}`);
           const tool = TOOLS_BY_NAME.get(call.name);
-          const { output, imagePath }: ToolResult = tool && allowed.includes(call.name) ? await this.call(ctx, tool, call.args, signal, history) : { output: `${call.name} is not available to you.` };
+          const { output, imagePath }: ToolResult = tool && tools.some((t) => t.name === call.name) ? await this.call(ctx, tool, call.args, signal, history) : { output: `${call.name} is not available to you.` };
           history.push({ role: 'tool', tool_call_id: call.id, name: call.name, content: output });
           if (imagePath) pictures.push(imagePath);
         }

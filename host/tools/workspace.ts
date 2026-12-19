@@ -2,7 +2,7 @@
 import { existsSync, fstatSync, readFileSync } from 'node:fs';
 import { relative, basename } from 'node:path';
 import { entriesOf, fill, withBoxFile } from '../boxfile.ts';
-import { runLinux } from '../linux.ts';
+import { linuxReady, runLinux } from '../linux.ts';
 // Type-only on the way back (scheduler imports Runner as a type), so this is not a runtime cycle.
 import { str, num, clip, boxOf, boxPath, fileKind, runShell, type Tool } from './core.ts';
 
@@ -11,7 +11,7 @@ export const WORKSPACE_TOOLS: Tool[] = [
     schema: {
       name: 'Shell',
       description:
-        "Run a PowerShell command in your box: your own sandboxed folder and shell. Use it for anything scriptable: files, git, python. It cannot see the user's files or other bots' boxes, and it has no network unless the user turned it on for you — use the browser and fetch tools for the web.",
+        "Run a PowerShell command in your box: your own sandboxed folder and shell. Use it for anything scriptable: files, git. It cannot see the user's files or other bots' boxes, and it has no network unless the user turned it on for you — use the browser and fetch tools for the web.",
       parameters: {
         type: 'object',
         properties: {
@@ -44,7 +44,7 @@ export const WORKSPACE_TOOLS: Tool[] = [
     schema: {
       name: 'Linux',
       description:
-        'Run a bash command on your Linux machine. It has Python 3 with pandas, openpyxl, python-docx, python-pptx, pypdf and matplotlib, Node, LibreOffice (soffice), pandoc, pdftotext, OCR (tesseract scan.png - -l ukr+eng; without -l it reads English only), ffmpeg, ImageMagick and Chromium. Your box is /box, and only what is written there is kept: each command gets a fresh machine. No network.',
+        'Run a bash command on your Linux machine. It has Python 3 with pandas, openpyxl, python-docx, python-pptx, pypdf and matplotlib, Node, LibreOffice (soffice), pandoc, pdftotext, OCR (tesseract scan.png - -l ukr+eng; without -l it reads English only), ffmpeg, ImageMagick and Chromium (chromium --headless --no-sandbox). Your box is /box, and only what is written there is kept: each command gets a fresh machine. No network.',
       parameters: {
         type: 'object',
         properties: {
@@ -58,7 +58,9 @@ export const WORKSPACE_TOOLS: Tool[] = [
     surface: 'shell',
     async run(ctx, args) {
       const box = boxOf(ctx);
-      const { code, out } = await runLinux(str(args.command), box, str(args.cwd) ? boxPath(ctx, str(args.cwd)) : box, ctx.signal, num(args.timeout_ms, 180_000));
+      // The box is /box there, and that is how a bot names a folder in it.
+      const cwd = str(args.cwd).replace(/^\/box(?=\/|$)\/?/, '');
+      const { code, out } = await runLinux(str(args.command), box, cwd ? boxPath(ctx, cwd) : box, ctx.signal, num(args.timeout_ms, 180_000));
       return { output: clip(`exit ${code}\n${out || '(no output)'}`), isError: code !== 0 };
     },
   },
@@ -82,7 +84,7 @@ export const WORKSPACE_TOOLS: Tool[] = [
         const kind = fileKind(p, file);
         if (kind === 'image') return { output: `${basename(p)} is an image. Look at it below.`, imagePath: p };
         if (kind === 'binary') {
-          return { output: `${basename(p)} is a binary file (${fstatSync(file).size} bytes). Use Shell to inspect it.`, isError: true };
+          return { output: `${basename(p)} is a binary file (${fstatSync(file).size} bytes). Use ${linuxReady() ? 'Linux' : 'Shell'} to inspect it.`, isError: true };
         }
 
         // The text as it is. With a number in front of every line, a small model took the numbers for part

@@ -4,7 +4,7 @@ import { totalmem } from 'node:os';
 import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, copyFileSync, statSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { Store } from '../host/store';
-import { buildLinux, findLinux, linuxState, removeLinux } from '../host/linux.ts';
+import { buildLinux, findLinux, linuxState, removeLinux, stopLinux } from '../host/linux.ts';
 import { Runner } from '../host/runner';
 import { enabledSlot, Scheduler } from '../host/scheduler';
 import { clampTriggers, nextRun } from '../host/triggers';
@@ -57,7 +57,7 @@ let quitting = false;
 /** What the startup probe found about the box; null until it has answered. */
 let confinement: Confinement | null = null;
 /** The last line of the build, while the Linux machine is being set up. */
-let linuxBuild: { line: string } | null = null;
+let linuxBuild: { line: string; abort: AbortController } | null = null;
 const linuxRecipe = () => join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'linux');
 
 function emit(event: HaloEvent) {
@@ -436,6 +436,8 @@ function registerIpc() {
     // per-bot partition exists to prevent, one step later.
     await computer.forget(id);
     runner.forget(id);
+    // Its folder cannot go while a machine still has it.
+    await stopLinux(store.boxDir(id));
     store.deleteAgent(id);
     emit({ type: 'agents', agents: store.listAgents() });
     emit({ type: 'channels', channels: store.listChannels() });
@@ -500,25 +502,40 @@ function registerIpc() {
 
   handle('halo:serverInfo', (_e, baseUrl: string) => serverInfo({ ...store.getSettings().provider, baseUrl }));
 
-  handle('halo:linux', () => ({ ...linuxState(), ...(linuxBuild ? { building: linuxBuild.line } : {}) }));
-  // Set up by the user's own press: it fetches some 2.5 GB, and a bot cannot ask for it.
-  handle('halo:linux.build', async () => {
+  // Looked at again each time it is shown: WSL may have been updated since, or the image taken away from outside.
+  handle('halo:linux', async () => (linuxBuild ? { ...linuxState(), building: linuxBuild.line } : findLinux(linuxRecipe())));
+  /** One at a time: setting it up and taking it away are both work on the same image. */
+  const onLinux = async (line: string, work: (abort: AbortSignal) => Promise<ReturnType<typeof linuxState>>) => {
     if (linuxBuild) return;
-    linuxBuild = { line: 'starting' };
+    const mine = (linuxBuild = { line, abort: new AbortController() });
+    emit({ type: 'linux', ...linuxState(), building: line });
+    try {
+      const found = await work(mine.abort.signal);
+      log(found.detail.includes('fail') || found.detail.includes('could not') ? 'error' : 'info', 'linux.machine', { ...found });
+    } catch (error) {
+      log('error', 'linux.machine', { error: String((error as Error)?.message ?? error) });
+    } finally {
+      linuxBuild = null;
+      emit({ type: 'linux', ...linuxState() });
+    }
+  };
+  // Set up by the user's own press: it fetches some 2.5 GB, and a bot cannot ask for it.
+  handle('halo:linux.build', () => {
     let shownAt = 0;
-    const found = await buildLinux(linuxRecipe(), (line) => {
-      linuxBuild = { line: line.slice(0, 160) };
-      if (Date.now() - shownAt < 250) return;
-      shownAt = Date.now();
-      emit({ type: 'linux', ...linuxState(), building: linuxBuild.line });
-    });
-    linuxBuild = null;
-    log(found.ready ? 'info' : 'error', 'linux.built', { ...found });
-    emit({ type: 'linux', ...found });
+    return onLinux('starting', (signal) =>
+      buildLinux(
+        linuxRecipe(),
+        (line) => {
+          if (linuxBuild) linuxBuild.line = line.slice(0, 160);
+          if (Date.now() - shownAt < 250) return;
+          shownAt = Date.now();
+          emit({ type: 'linux', ...linuxState(), building: line.slice(0, 160) });
+        },
+        signal,
+      ),
+    );
   });
-  handle('halo:linux.remove', async () => {
-    if (!linuxBuild) emit({ type: 'linux', ...(await removeLinux(linuxRecipe())) });
-  });
+  handle('halo:linux.remove', () => onLinux('removing it', () => removeLinux(linuxRecipe())));
   handle('halo:settings.models', async () => {
     try {
       return await listModels(store.getSettings().provider);
@@ -1099,7 +1116,8 @@ if (!app.requestSingleInstanceLock()) {
     if (leaving) return;
     leaving = true;
     scheduler?.stop();
-    const asked = Promise.allSettled([local?.server.stop(), phone?.stop(), runner?.close()]);
+    linuxBuild?.abort.abort();
+    const asked = Promise.allSettled([local?.server.stop(), phone?.stop(), runner?.close(), stopLinux()]);
     void Promise.race([asked, new Promise((resolve) => setTimeout(resolve, 6000))]).then(() => {
       store?.flush();
       letGo = true;

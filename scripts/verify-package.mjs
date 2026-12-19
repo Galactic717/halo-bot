@@ -94,6 +94,7 @@ check(/Rust/.test(text('LICENSES.rust.html')) && /Apache License/.test(text('LIC
 const listed = (dir) => readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name).slice(dir.length + 1).replaceAll('\\', '/')).sort();
 const shelf = join(app, 'resources', 'skills');
 check(existsSync(shelf) && listed(shelf).join() === listed('skills').join() && listed('skills').every((f) => readFileSync(join(shelf, f)).equals(readFileSync(join('skills', f)))), 'the skills as they are here, byte for byte, with the licence of each');
+check(text('resources/linux/Dockerfile') !== '' && text('resources/linux/Dockerfile') === readFileSync('linux/Dockerfile', 'utf8'), 'the recipe of the Linux machine, as it is here');
 check(text('LICENSE.electron.txt') !== '' && text('LICENSES.chromium.html') !== '', 'those of Electron and Chromium');
 
 console.log('\nThe switches in the program');

@@ -28,13 +28,13 @@ function LinuxMachine() {
     <div className="card">
       <div className="setting-row">
         <div className="setting-row__text">
-          <div>{building ? 'Setting it up' : state?.ready ? 'Ready' : 'Not set up'}</div>
+          <div>{building ? 'Working on it' : !state ? 'Looking for it' : state.ready ? 'Ready' : 'Not set up'}</div>
           <div className="setting-row__desc" style={building ? { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } : undefined}>
             {building
               ? state.building
               : state && !state.possible
                 ? `Not on this computer: ${state.detail}.`
-                : state && !state.ready && state.detail.startsWith('the build failed')
+                : state && /^(?:the build failed|it could not|WSL does not)/.test(state.detail)
                   ? state.detail
                   : 'Python, LibreOffice, OCR and Chromium for the bots. Each command gets a fresh machine that sees the bot’s box and nothing else, with no network. Takes 2.5 GB.'}
           </div>

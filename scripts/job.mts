@@ -132,6 +132,7 @@ function listBox(box: string, prefix = ''): string[] {
     const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
     if (entry.name.startsWith('.')) return [];
     if (entry.isDirectory()) return listBox(box, rel);
+    if (entry.isSymbolicLink()) return [`${rel}: (a link)`];
     const first = textOf(readFileSync(join(box, rel))).split(/\r?\n/).find((l) => l.trim()) ?? '';
     return [`${rel}: ${first.slice(0, 70)}`];
   });
