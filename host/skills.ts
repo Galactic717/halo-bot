@@ -1,8 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join, relative, resolve, isAbsolute } from 'node:path';
 import { writeFileSafe } from './files.ts';
+import { complete } from './provider.ts';
 import type { Store } from './store.ts';
-import type { Skill } from './types.ts';
+import type { Settings, Skill } from './types.ts';
 
 /**
  * Skills are reusable recipes ("use this when …"), separate from routines: a routine fires on a schedule,
@@ -80,6 +81,31 @@ function shelf(dir: string, builtIn: boolean): Skill[] {
     }
   }
   return found;
+}
+
+/**
+ * Which skill a request is for, asked of the model on its own, with nothing else in front of it.
+ *
+ * A small model told in its prompt to read the skill that fits does not: Gemma 4 26B opened none in nine
+ * jobs out of nine, and with the list put at the end of the request, two. The same model asked only this
+ * was right nine times out of nine. So Halo asks, and opens the skill itself.
+ */
+export async function chooseSkill(provider: Settings['provider'], skills: Skill[], request: string, signal?: AbortSignal): Promise<Skill | undefined> {
+  if (skills.length === 0 || !request.trim()) return undefined;
+  const menu = skills.map((s, i) => `${i + 1}. ${s.name}: ${s.description.slice(0, 300)}`).join('\n');
+  const answer = await complete(
+    provider,
+    [
+      {
+        role: 'user',
+        content: `A user wrote to their assistant:\n"""${request.trim().slice(0, 4000)}"""\n\nWritten guides the assistant can open first:\n${menu}\n0. none of them is for this\n\nMost everyday messages need no guide. Answer with the number only.`,
+      },
+    ],
+    signal,
+  );
+  // A number and nothing else. A model that started to explain has not chosen.
+  const number = /^\D{0,3}(\d{1,3})\D{0,3}$/.exec(answer.trim())?.[1];
+  return number ? skills[Number(number) - 1] : undefined;
 }
 
 export class SkillStore {

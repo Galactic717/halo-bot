@@ -30,8 +30,8 @@ export interface Request {
   [key: string]: unknown;
 }
 
-/** Plays `steps` in order, one per streamed request; past the end it says "ok". Helper calls get `helper`. */
-export async function scriptedModel(steps: Step[], helper: string | ((body: Request) => string) = 'NONE') {
+/** Plays `steps` in order, one per streamed request; past the end it says "ok". Helper calls get `helper`, or the failure it gives. */
+export async function scriptedModel(steps: Step[], helper: string | ((body: Request) => string | NonNullable<Step['fail']>) = 'NONE') {
   const requests: Request[] = [];
   const helpers: Request[] = [];
   const checks: Request[] = [];
@@ -42,7 +42,9 @@ export async function scriptedModel(steps: Step[], helper: string | ((body: Requ
     const body = JSON.parse(raw || '{}') as Request;
     if (body.stream !== true) {
       helpers.push(body);
-      return void res.end(JSON.stringify({ choices: [{ message: { content: typeof helper === 'string' ? helper : helper(body) } }] }));
+      const said = typeof helper === 'string' ? helper : helper(body);
+      if (typeof said !== 'string') return void res.writeHead(said.status, { 'content-type': 'application/json' }).end(said.body);
+      return void res.end(JSON.stringify({ choices: [{ message: { content: said } }] }));
     }
     // Asked to go over its answer it finds nothing wrong, unless a step is there to say otherwise.
     const checking = String(body.messages.at(-1)?.content).startsWith('[Halo] Before this goes out');

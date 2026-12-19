@@ -24,11 +24,11 @@ import { chat, classifyProviderError, describeFailure, isLocalKind, providerFor,
 import { ensureReference } from './reference.ts';
 import { browserCommits } from './risk.ts';
 import { covers, namesSite, sameSite } from './sites.ts';
-import { SkillStore } from './skills.ts';
+import { chooseSkill, SkillStore } from './skills.ts';
 import type { Store } from './store.ts';
 import type { SubagentKind } from './subagents.ts';
 import { CORE_TOOL_NAMES, FIND_TOOL, TOOLS, TOOLS_BY_NAME, USE_TOOL, describeTriggers, findTools, type ComputerPort, type RunnerPort, type ToolContext, type ToolResult } from './tools.ts';
-import type { Agent, ApprovalDecision, ApprovalRequest, ApprovalSurface, AuditRow, Channel, HaloEvent, Message, SystemEvent, ToolCallRecord, Widget, WorkView } from './types.ts';
+import type { Agent, ApprovalDecision, ApprovalRequest, ApprovalSurface, AuditRow, Channel, HaloEvent, Message, Skill, SystemEvent, ToolCallRecord, Widget, WorkView } from './types.ts';
 import { Workers, type TaskView } from './workers.ts';
 
 /** Why a turn runs: somebody wrote, something happened, or the user pressed Continue. */
@@ -531,6 +531,7 @@ export class Runner implements RunnerPort {
     try {
       if (item.kind === 'resume') this.prepareResume(turn);
       else this.appendUser(key, item);
+      await this.openSkill(turn);
       outcome = await this.work(turn);
     } catch (error) {
       outcome = turn.abort.signal.aborted ? this.stopped(turn) : this.failed(turn, error);
@@ -632,8 +633,8 @@ export class Runner implements RunnerPort {
       for (const call of result.toolCalls) {
         // Left unanswered on purpose: repairHistory says "interrupted" for it on the next request.
         if (signal.aborted) return this.stopped(turn);
-        const { output, imagePath, isError = false }: ToolResult = turn.asked && call.name === 'AskUser' ? { output: 'You already asked. Wait for their answer.' } : await this.executeTool(turn, call);
-        const content = fenceToolResult(call.name, output) + this.countRepeat(turn, call, output) + this.countMisses(turn, isError);
+        const { output, imagePath, isError = false, shipped }: ToolResult = turn.asked && call.name === 'AskUser' ? { output: 'You already asked. Wait for their answer.' } : await this.executeTool(turn, call);
+        const content = fenceToolResult(call.name, output, shipped) + this.countRepeat(turn, call, output) + this.countMisses(turn, isError);
         this.store.appendLlm(turn.historyId, { role: 'tool', tool_call_id: call.id, name: call.name, content }, turn.historySuffix);
         if (imagePath) pictures.push(imagePath);
         if (!TALKING.has(realName(call))) turn.unreported = turn.worked = true;
@@ -796,7 +797,7 @@ export class Runner implements RunnerPort {
     this.store.appendLlm(channelId ?? agentId, { role: 'user', content, ...(item.images.length ? { images: item.images } : {}) }, channelId ? agentId : undefined);
   }
 
-  private appendAssistant(turn: Turn, result: ChatResult) {
+  private appendAssistant(turn: Turn, result: Pick<ChatResult, 'text' | 'toolCalls'>) {
     const calls = result.toolCalls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args) } }));
     this.store.appendLlm(turn.historyId, { role: 'assistant', content: result.text, ...(calls.length ? { tool_calls: calls } : {}) }, turn.historySuffix);
   }
@@ -850,6 +851,38 @@ export class Runner implements RunnerPort {
     );
     this.refreshStatus(turn.agent.id, 'Going over the result');
     return true;
+  }
+
+  /**
+   * Opens the skill a request is for before the bot starts on it, as if it had called ReadSkill itself:
+   * the card, the gate and the history are the same, and what is in the skill arrives the way it always does.
+   *
+   * For the compact profile only. A large model reads its list and opens what it needs.
+   *
+   * A local server mostly keeps one conversation in its cache, and the question takes its place: after it the
+   * whole conversation is read again. At 26,000 tokens that made 10 s of every answer that had taken 1. So once there
+   * is something to read again, only a request to do something is worth the question.
+   */
+  private async openSkill(turn: Turn): Promise<void> {
+    if (turn.kind !== 'user' || !this.compact(turn.agent)) return;
+    const skills = this.skills(turn.agent.id).list();
+    if (skills.length === 0) return;
+    if (!asksForWork(turn.request) && estimateTokens(this.historyOf(turn)) > SHORT_TALK) return;
+    const { signal } = turn.abort;
+    let skill: Skill | undefined;
+    try {
+      skill = await chooseSkill(helperOf(providerFor(this.store.getSettings().provider, turn.agent)), skills, turn.request, signal);
+    } catch (error) {
+      // A job without its skill is the job as it was before there were any.
+      log('warn', 'skill.not_chosen', { agentId: turn.agent.id, error: String((error as Error)?.message ?? error) });
+    }
+    if (!skill || signal.aborted) return;
+    // Still in front of the model from a message or two ago.
+    if (this.historyOf(turn).some((m) => m.role === 'tool' && m.name === 'ReadSkill' && String(m.content).includes(`# ${skill.name}\n> `))) return;
+    const call = { id: `skill_${Date.now()}`, name: 'ReadSkill', args: { name: skill.name } };
+    this.appendAssistant(turn, { text: '', toolCalls: [call] });
+    const { output, shipped } = await this.executeTool(turn, call);
+    this.store.appendLlm(turn.historyId, { role: 'tool', tool_call_id: call.id, name: call.name, content: fenceToolResult(call.name, output, shipped) }, turn.historySuffix);
   }
 
   private prepareResume(turn: Turn) {
@@ -1563,6 +1596,8 @@ const FOLLOWS_WRITTEN_DOWN = 20;
 const CHECK_OPENS = '[Halo] Before this goes out';
 /** A request this short fits in the head of a small model until the end of the job. */
 const SHORT_REQUEST = 200;
+/** Tokens of conversation that are read again in under a second, on a card that holds the model. */
+const SHORT_TALK = 2000;
 
 const LOOKS = new Set(['Read', 'ListFiles', 'Shell', 'WebFetch', 'WebSearch', 'SearchMemory', 'TodoWrite', 'FindTool', 'ReadSkill', 'SelfCheck', 'Screenshot', 'SendMessage', 'ReactToMessage']);
 const BROWSER_LOOKS = new Set(['navigate', 'snapshot', 'read', 'look', 'scroll', 'back', 'hover', 'screenshot']);

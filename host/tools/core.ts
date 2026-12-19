@@ -75,6 +75,8 @@ export interface ToolResult {
   isError?: boolean;
   /** A picture the model should actually look at, not just be told about. */
   imagePath?: string;
+  /** The text came with the app and from nowhere else, so it reaches the model as Halo's word and not as data from outside. */
+  shipped?: boolean;
 }
 
 export interface Tool {

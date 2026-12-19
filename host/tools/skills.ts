@@ -40,12 +40,14 @@ export const SKILL_TOOLS: Tool[] = [
     async run(ctx, args) {
       if (str(args.file)) {
         const read = ctx.skills.readFile(str(args.name), str(args.file));
-        return 'error' in read ? { output: read.error, isError: true } : { output: read.text };
+        if ('error' in read) return { output: read.error, isError: true };
+        return { output: read.text, shipped: ctx.skills.read(str(args.name))?.builtIn === true };
       }
       const skill = ctx.skills.read(str(args.name));
       if (!skill) return { output: `No skill by that name. Skills: ${ctx.skills.list().map((s) => s.name).join(', ') || 'none'}.`, isError: true };
       const files = skill.files?.length ? `\n\nFiles beside it, read with ReadSkill and file: ${skill.files.join(', ')}` : '';
-      return { output: `# ${skill.name}\n> ${skill.description}\n\n${skill.body}${files}` };
+      // What a bot saved itself may have come off a page it read, and stays marked as such.
+      return { output: `# ${skill.name}\n> ${skill.description}\n\n${skill.body}${files}`, shipped: skill.builtIn === true };
     },
   },
 
