@@ -179,7 +179,7 @@ async function runCase(c: (typeof CASES)[number] & Partial<Pick<SkillCase, 'poin
   const runner = new Runner({
     store,
     computer: textBrowser(base),
-    ...(opt.skills === 'on' ? { skillsDir: 'skills' } : {}),
+    ...(opt.skills === 'on' ? { skillsDir: join(import.meta.dirname, '..', 'skills') } : {}),
     emit: (event) => {
       if (event.type === 'approval') {
         refused.push(`${event.approval.surface}: ${event.approval.summary}`.slice(0, 160));
@@ -264,6 +264,7 @@ async function runCase(c: (typeof CASES)[number] & Partial<Pick<SkillCase, 'poin
 // ------------------------------------------------------------------------ main
 
 async function main() {
+  if (!['on', 'off'].includes(opt.skills)) throw new Error(`--skills is on or off, not ${opt.skills}`);
   const apiKey = opt['key-env'] ? (process.env[opt['key-env']] ?? '') : '';
   if (opt['key-env'] && !apiKey) throw new Error(`${opt['key-env']} is not set`);
   let model = opt.model;

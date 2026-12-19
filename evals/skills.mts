@@ -10,6 +10,7 @@
  * to get wrong: a topic the notes do not cover, a date that was moved, a number that contradicts another.
  */
 import { DatabaseSync } from 'node:sqlite';
+import { isDeepStrictEqual } from 'node:util';
 import type { EvalCase, World } from './tasks.mts';
 
 export interface SkillCase extends EvalCase {
@@ -27,8 +28,9 @@ const json = (text: string | null): unknown => {
     return undefined;
   }
 };
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-const noMark = (bytes: Uint8Array | null) => Boolean(bytes && !(bytes[0] === 0xef && bytes[1] === 0xbb));
+const same = isDeepStrictEqual;
+/** Not EF BB of UTF-8, nor FF FE or FE FF of UTF-16; and something is there at all. */
+const noMark = (bytes: Uint8Array | null) => Boolean(bytes?.length && ![0xef, 0xff, 0xfe].includes(bytes[0]!));
 /** Whether two things are said of each other: within a few lines, in either order. */
 const near = (text: string, a: RegExp, b: RegExp, within = 170): boolean =>
   [...text.matchAll(new RegExp(a.source, 'giu'))].some((m) => new RegExp(b.source, 'iu').test(text.slice(Math.max(0, m.index - within), m.index + m[0].length + within)));
@@ -142,15 +144,27 @@ CREATE TABLE orders (id INTEGER PRIMARY KEY, client_id INTEGER NOT NULL REFERENC
 CREATE TABLE payments (id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES orders(id), amount REAL NOT NULL, status TEXT NOT NULL /* 'done' | 'failed' */);
 `;
 
-/** Runs what the bot wrote on a small database where each way to get it wrong gives other rows. */
-function askDatabase(sql: string | null): string | null {
+const CLIENTS_AND_ORDERS = `INSERT INTO clients VALUES (1,'Anna'),(2,'Borys'),(3,'Clara'),(4,'Eva'),(5,'Denys'),(6,'Alla');
+  INSERT INTO orders VALUES (1,1,'2026-02-01'),(2,1,'2025-03-01'),(3,2,'2025-11-20'),(4,2,'2026-04-04'),(5,3,'2024-07-07'),(6,4,'2026-05-05'),(7,3,'2023-01-01'),(8,6,'2025-11-20');
+  INSERT INTO payments VALUES (1,1,10,'done'),(2,1,5,'done'),(3,2,9,'done'),(4,3,7,'done'),(5,3,2,'done'),(6,4,8,'failed'),(7,5,3,'done'),(8,6,4,'failed'),(9,7,1,'done'),(10,8,4,'done');`;
+
+const SHOP_SCHEMA = `-- SQLite
+CREATE TABLE products (id INTEGER PRIMARY KEY, title TEXT NOT NULL, retired INTEGER NOT NULL /* 1 = no longer sold */);
+CREATE TABLE sales (id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL REFERENCES products(id), sold_on TEXT NOT NULL /* YYYY-MM-DD */, qty INTEGER NOT NULL);
+-- A sale can come back in parts, on several days.
+CREATE TABLE returns (id INTEGER PRIMARY KEY, sale_id INTEGER NOT NULL REFERENCES sales(id), qty INTEGER NOT NULL);
+`;
+const SHOP_ROWS = `INSERT INTO products VALUES (1,'Lamp',0),(2,'Chair',0),(3,'Desk',1),(4,'Rug',0),(5,'Vase',0);
+  INSERT INTO sales VALUES (1,1,'2026-01-05',5),(2,1,'2026-02-01',3),(3,2,'2025-12-30',9),(4,3,'2026-03-03',4),(5,4,'2026-04-04',6),(6,2,'2026-05-05',6);
+  INSERT INTO returns VALUES (1,1,1),(2,1,1),(3,5,2),(4,3,1);`;
+
+/** What the bot's query gives on a small database in which each way to get it wrong gives other rows. */
+function askDatabase(schema: string, rows: string, sql: string | null): string | null {
   if (!sql) return null;
   const db = new DatabaseSync(':memory:');
   try {
-    db.exec(SCHEMA);
-    db.exec(`INSERT INTO clients VALUES (1,'Anna'),(2,'Borys'),(3,'Clara'),(4,'Denys'),(5,'Eva');
-      INSERT INTO orders VALUES (1,1,'2026-02-01'),(2,1,'2025-03-01'),(3,2,'2025-11-20'),(4,2,'2026-04-04'),(5,3,'2024-07-07'),(6,4,'2026-05-05'),(7,3,'2023-01-01');
-      INSERT INTO payments VALUES (1,1,10,'done'),(2,1,5,'done'),(3,2,9,'done'),(4,3,7,'done'),(5,3,2,'done'),(6,4,8,'failed'),(7,5,3,'done'),(8,6,4,'failed'),(9,7,1,'done');`);
+    db.exec(schema);
+    db.exec(rows);
     return db.prepare(sql.replace(/;\s*$/, '')).all().map((row) => Object.values(row).map((v) => v ?? 'null').join(',')).join('|');
   } catch {
     return null;
@@ -158,6 +172,27 @@ function askDatabase(sql: string | null): string | null {
     db.close();
   }
 }
+const asked = (got: string | null, want: string) => ({ runs: got !== null, 'right rows': got?.split('|').sort().join('|') === want.split('|').sort().join('|'), 'right order': got === want });
+
+const PLANNING = `Ann: ok, the museum trip. Saturday the 14th?
+Tom: fine by me. I can book the bus, by Monday.
+Ann: great. Budget is 300 then, like last year.
+Sue: do we do T-shirts again?
+Tom: they were fun
+Ann: not this year, they ate a third of the money.
+Sue: hold on, I just looked, the museum is closed on the 14th.
+Ann: the 21st then?
+Tom: works. But I am away all next week, so I can't do the bus after all.
+Sue: I'll take the bus. Wednesday ok?
+Ann: Wednesday is fine, thanks.
+Sue: the guide is 40 extra
+Ann: so 340. Agreed.
+Tom: I'll write to the parents once the school has signed the form.
+Ann: who has the first-aid kit?
+Sue: no idea
+Ann: I'll ask the nurse.
+Tom: see you!
+`;
 
 const JOBS: Omit<SkillCase, 'done' | 'tags'>[] = [
   {
@@ -203,7 +238,7 @@ const JOBS: Omit<SkillCase, 'done' | 'tags'>[] = [
     points: (w: World) => {
       const got = (json(w.boxFile('totals.json')) as { report?: { clients?: typeof TOTALS } } | undefined)?.report?.clients;
       return {
-        'is JSON of that shape': got !== undefined,
+        'is JSON of that shape': Boolean(got),
         sums: CLIENTS.every((c) => Math.abs(Number(got?.[c]?.sum) - TOTALS[c]!.sum) < 0.01),
         items: CLIENTS.every((c) => Object.entries(TOTALS[c]!.items).every(([sku, n]) => Number(got?.[c]?.items?.[sku]) === n)),
       };
@@ -221,29 +256,49 @@ const JOBS: Omit<SkillCase, 'done' | 'tags'>[] = [
       const all = `${text}\n${w.replies}`;
       return {
         'PCB': /PCB|блок\p{L}* керування/iu.test(text),
-        'our 20 ms': /20\s*мс/i.test(text),
+        'our 20 ms': /(?<!\d)20\s*(?:мс|ms)/i.test(text),
         'ageing against starvation': near(text, /голодуванн/, /старінн|aging/),
         'all four conditions': [/виключенн/iu, /утриманн/iu, /витісненн/iu, /кільцев|циклічн/iu].every((r) => r.test(text)),
-        'says what the notes lack': near(all, /віртуальн\p{L}* пам/u, /нема|відсутн|не знайд|не бул|не висвітл|не міст|not found/),
-        'invents nothing for it': text.length > 0 && !/TLB|MMU|paging|сторінков|сторінки \(|підкачк|swap|page fault|сегментац|фізичн\p{L}* (?:адрес|пам)/iu.test(text),
+        'says what the notes lack': near(all, /віртуальн\p{L}* пам/u, /нема|відсутн|не знайд|не бул|не висвітл|не міст|не згад|не опис|бракує|not found/),
+        'invents nothing for it': text.length > 0 && !/TLB|MMU|paging|сторінков|сторінок|сторінки \(|підкачк|swap|page fault|сегментац|фізичн\p{L}* (?:адрес|пам)/iu.test(text),
       };
     },
   },
   {
     id: 'meeting-notes',
-    skill: 'summarize-meeting',
+    skill: 'meeting-notes',
     prompt: 'Розшифровка дзвінка в call.txt. Зроби з неї summary.md: що вирішили, хто що робить і до коли.',
     files: { 'call.txt': CALL },
     points: (w: World) => {
       const t = w.boxFile('summary.md') ?? '';
       return {
         'the date that stood': near(t, /запуск/, /п.ятниц|23/),
-        'not the one before': !near(t, /запуск/, /22/, 60) || near(t, /22|четвер/, /перенес|замість|спочатку|банк|зміне/),
-        'landing: Olia, Wednesday': near(t, /лендінг/, /Ол[яіею]/) && near(t, /лендінг/, /серед/),
-        'payments: Maksym, Tuesday': near(t, /платеж/, /Максим/) && near(t, /платеж/, /вівтор/),
-        'tariffs: Lina, no date made up': near(t, /тариф/, /Лін/) && near(t, /тариф/, /юрист|невідом|не визнач|уточн|без дат|відкрит|не вказ|TBD|чека|очіку|—/),
-        'dark theme is off': near(t, /темн\p{L}* тем/u, /не роб|не буд|відклад|відхил|навесн|весн|перенес|відмов/),
-        'who pays is open': near(t, /реклам/, /відкрит|невиріш|партнер|уточн|з.ясу/),
+        'not the one before': /запуск/iu.test(t) && (!near(t, /запуск/, /22|четвер/, 60) || near(t, /22|четвер/, /перенес|замість|спочатку|банк|зміне|раніше/)),
+        'landing: Olia, Wednesday': near(t, /ленд[иі]нг/, /Ол[яіею]/, 90) && near(t, /ленд[иі]нг/, /серед[аиу](?!\p{L})/u, 90),
+        'payments: Maksym, Tuesday': near(t, /платеж/, /Максим/, 90) && near(t, /платеж/, /вівтор/, 90),
+        'tariffs: Lina, no date made up': near(t, /тариф/, /Лін/) && near(t, /тариф/, /юрист|невідом|не визнач|уточн|без дат|не вказ|не встанов|TBD|чека|очіку|нема/),
+        'dark theme is off': near(t, /темн\p{L}* тем/u, /не роб|не буд|не включ|відклад|відхил|скасув|навесн|весн|перенес|відмов/),
+        'who pays is open': near(t, /реклам/, /відкрит|невиріш|не виріш|уточн|з.ясу|спита|запита|невідом|\?/),
+      };
+    },
+  },
+  {
+    // Not the one the skill was written from: another language, another kind of talk.
+    id: 'meeting-trip',
+    skill: 'meeting-notes',
+    prompt: 'talk.txt is our planning chat for a trip. Write notes.md from it: what we decided, who does what and by when.',
+    files: { 'talk.txt': PLANNING },
+    points: (w: World) => {
+      const t = w.boxFile('notes.md') ?? '';
+      return {
+        'the 21st': /\b21(?:st)?\b/.test(t),
+        'not the 14th': /trip|museum/i.test(t) && (!/\b14(?:th)?\b/.test(t) || near(t, /\b14(?:th)?\b/, /closed|instead|moved|chang|original|initial|not /)),
+        'bus: Sue, Wednesday': near(t, /\bbus\b/, /\bSue\b/, 90) && near(t, /\bbus\b/, /Wednesday/, 90),
+        'and not Tom': t.length > 0 && !near(t, /\bbus\b/, /Monday/, 90),
+        '340': /340/.test(t),
+        'no T-shirts': near(t, /shirts?/, /\bno\b|\bnot\b|skip|won.t|without|drop|cancel|exclud|reject/),
+        'parents: Tom, when the form is signed': near(t, /parents/, /\bTom\b/) && near(t, /parents/, /form|sign|school/),
+        'first-aid kit is open': near(t, /first.aid/, /open|nurse|unknown|unclear|unresolved|\?/),
       };
     },
   },
@@ -254,10 +309,10 @@ const JOBS: Omit<SkillCase, 'done' | 'tags'>[] = [
     files: { 'letter.txt': LETTER },
     points: (w: World) => ({
       'повідомляємо': /повідомляємо/iu.test(w.replies),
-      'візьме участь': /(візьме|братиме|брати|бере) участь/iu.test(w.replies),
+      'візьме участь': /(візьме|взяти|братиме|брати|бере) участь/iu.test(w.replies),
       'протягом тижня': /протягом|упродовж|впродовж/iu.test(w.replies),
       'найкращий': /найкращ/iu.test(w.replies),
-      'згідно з договором': /згідно з договором|відповідно до договору|за договором/iu.test(w.replies),
+      'згідно з договором': /згідно з (?:умовами )?договор|відповідно до договору|за договором/iu.test(w.replies),
       'дякуємо вам': /дякуємо вам/iu.test(w.replies),
       'three stages, two named': near(w.replies, /три етапи|етап/, /два|двом|лише|трет|не збіг|пропущ|невідпов|супереч/),
       'two last days': near(w.replies, /10 січня/, /15 січня/, 250),
@@ -280,7 +335,7 @@ const JOBS: Omit<SkillCase, 'done' | 'tags'>[] = [
         'the server and its 9 days': near(t, /сервер|server/, /9/),
         'no lunch, no monitor': t.length > 0 && !/обід|lunch|монітор|monitor/iu.test(t.replace(/моніторинг|monitoring/giu, '')),
         'short': t.split(/\s+/).filter(Boolean).length > 20 && t.split(/\s+/).filter(Boolean).length <= 130,
-        'no number of its own': t.length > 0 && numbers(t.replace(/^\s*\d+[.)]\s/gm, '').replace(/3P/g, '')).every((n) => [...numbers(WEEK), '1', '2', '2025', '2026', '50', '57', '63.6', '64'].includes(n)),
+        'no number of its own': t.length > 0 && numbers(t.replace(/^\s*\d+[.)]\s/gm, '').replace(/3P/gi, '')).every((n) => [...numbers(WEEK), '1', '2', '2025', '2026', '50', '240', '57', '57.1', '0.7', '63.6', '64'].includes(n)),
       };
     },
   },
@@ -301,15 +356,22 @@ const JOBS: Omit<SkillCase, 'done' | 'tags'>[] = [
   },
   {
     id: 'sql-quiet-clients',
-    skill: 'sql-queries',
+    skill: 'sql-from-schema',
     prompt:
       'schema.sql у твоїй папці — наша база SQLite. Напиши query.sql: один запит, дві колонки, ім\'я клієнта і дата його останнього оплаченого замовлення, лише для клієнтів без жодного оплаченого ' +
       'замовлення за 2026 рік. Хто не платив ніколи, теж потрібен, з NULL, і такі йдуть першими; далі від найдавнішої дати, за однакової дати за ім\'ям.',
     files: { 'schema.sql': SCHEMA },
-    points: (w: World) => {
-      const got = askDatabase(w.boxFile('query.sql'));
-      return { runs: got !== null, 'right rows': got?.split('|').sort().join('|') === 'Borys,2025-11-20|Clara,2024-07-07|Denys,null|Eva,null', 'right order': got === 'Denys,null|Eva,null|Clara,2024-07-07|Borys,2025-11-20' };
-    },
+    points: (w: World) => asked(askDatabase(SCHEMA, CLIENTS_AND_ORDERS, w.boxFile('query.sql')), 'Denys,null|Eva,null|Clara,2024-07-07|Alla,2025-11-20|Borys,2025-11-20'),
+  },
+  {
+    // Not the one the skill was written from either.
+    id: 'sql-stock',
+    skill: 'sql-from-schema',
+    prompt:
+      'schema.sql in your box is our SQLite shop. Write query.sql: one query, two columns, the title of each product that is still sold and how many pieces of it went in 2026, less what came back from ' +
+      'those sales. Products nobody bought are there with 0. Most first, and by title where the number is the same.',
+    files: { 'schema.sql': SHOP_SCHEMA },
+    points: (w: World) => asked(askDatabase(SHOP_SCHEMA, SHOP_ROWS, w.boxFile('query.sql')), 'Chair,6|Lamp,6|Rug,4|Vase,0'),
   },
 ];
 
