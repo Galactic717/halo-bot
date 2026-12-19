@@ -7,6 +7,7 @@
  *   options: --profile auto|full|compact  --tools native|content  --repeat N  --timeout SECONDS  --out report.json
  *            --fallback model,model (OpenRouter's own fallback list)
  *            --skills on|off (the skills that come with Halo; on, as in the app)
+ *            --linux on|off (the Linux machine, where there is one; on, as in the app)
  *
  * Nothing here is scripted: the model decides every step. What is judged is the world afterwards —
  * files in the box, pages the fixture site actually served, what reached the user — never what the
@@ -29,6 +30,8 @@ import type { Settings } from '../host/types.ts';
 import { CASES, fixturePage, type World } from '../evals/tasks.mts';
 import { HARD_CASES } from '../evals/hard.mts';
 import { SKILL_CASES, type SkillCase } from '../evals/skills.mts';
+import { DOCUMENT_CASES } from '../evals/documents.mts';
+import { findLinux } from '../host/linux.ts';
 
 const { values: opt } = parseArgs({
   options: {
@@ -45,6 +48,7 @@ const { values: opt } = parseArgs({
     'max-steps': { type: 'string', default: '24' },
     fallback: { type: 'string', default: '' },
     skills: { type: 'string', default: 'on' },
+    linux: { type: 'string', default: 'on' },
   },
 });
 
@@ -235,6 +239,7 @@ async function runCase(c: (typeof CASES)[number] & Partial<Pick<SkillCase, 'poin
     boxBytes: (path) => (existsSync(join(box, path)) ? readFileSync(join(box, path)) : null),
     calls,
     hits: [...hits],
+    box,
   };
   const usage = store.usage(started - 1).filter((u) => u.agentId === agent.id);
   const outcome: Outcome = {
@@ -286,7 +291,10 @@ async function main() {
   };
   const only = new Set(opt.only.split(',').map((s) => s.trim()).filter(Boolean));
   // The skill jobs are asked for by tag or by name: they compare two runs, and are no part of "every case".
-  const cases = [...CASES, ...HARD_CASES, ...SKILL_CASES].filter((c) => (only.size === 0 || only.has(c.id)) && (opt.tag ? c.tags?.includes(opt.tag) : only.size > 0 || !c.tags?.includes('skill')));
+  const cases = [...CASES, ...HARD_CASES, ...SKILL_CASES, ...DOCUMENT_CASES].filter((c) => (only.size === 0 || only.has(c.id)) && (opt.tag ? c.tags?.includes(opt.tag) : only.size > 0 || !c.tags?.some((tag) => tag === 'skill' || tag === 'documents')));
+  const machine = opt.linux === 'on' ? await findLinux(join(import.meta.dirname, '..', 'linux')) : undefined;
+  if (!machine?.ready && cases.some((c) => c.tags?.includes('documents'))) throw new Error(`the jobs on documents need the Linux machine: ${machine?.detail ?? 'it is switched off'}`);
+  console.log(`Linux machine: ${machine?.detail ?? 'off'}`);
   const fixture = await startFixture();
   // The app tells its bots what their box can run; a job run without that is a different, harder job.
   console.log(`In the box: ${(await findBoxPrograms(mkdtempSync(join(tmpdir(), 'halo-job-probe-')))).join(', ') || 'PowerShell only'}`);
