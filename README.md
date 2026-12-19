@@ -120,6 +120,8 @@ node scripts/job.mts --url http://127.0.0.1:8080/v1 --tag hard --repeat 4
 - **Rust** (stable, MSVC) for the box helper. Without it the app runs with bots' commands switched off.
 - **A model.** A `.bat` or `.cmd` that runs `llama-server` with `--jinja` and at least `-c 16384` is
   enough; Halo finds it. Ollama needs `OLLAMA_CONTEXT_LENGTH=16384`. Or a key for a hosted service.
+- **For documents and Python, if you want them:** WSL 2.9.3 or newer (`wsl --update`), and 2.5 GB. *Settings, General, Linux
+  machine* sets it up.
 
 ## Quick start
 
@@ -234,6 +236,7 @@ host/       the runtime: turns, tools, policy, history, memory, scheduler, plugi
 src/        the window: React
 native/     halo-box, the Rust helper that runs a command in the bot's own AppContainer
 skills/     the skills every bot comes with
+linux/      the recipe of the bots' Linux machine
 evals/      the live jobs
 docs/       where the project stands, and the record of the work on it
 ```
@@ -245,7 +248,7 @@ bot with its chat, memory, skills and box. Keys and sign-ins are sealed with the
 
 | Command | What it checks |
 |---|---|
-| `npm test` | 348 tests on Node's own runner: the gate, the box against the real kernel, turns against a scripted model, plugins and Telegram against stand-in servers |
+| `npm test` | 353 tests on Node's own runner: the gate, the box against the real kernel, turns against a scripted model, plugins and Telegram against stand-in servers |
 | `npm run verify` | the whole loop against a scripted model, the floor with every switch turned the wrong way, one real job over both tool protocols |
 | `npm run verify:browser` | the real browser against pages built to be awkward |
 | `npm run verify:package` | the packaged app: what is in it, whose licences go with it, and that a copy with one changed word does not start |
