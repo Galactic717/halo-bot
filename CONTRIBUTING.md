@@ -73,11 +73,11 @@ easy to get wrong:
 
 A skill in `skills/` reaches every bot as Halo's own word, not as data from outside. So:
 
-1. **Read all of it first**, the files beside `SKILL.md` too, and take it at a commit: a line in
+1. **Read all of it first**, the files beside `SKILL.md` too. One from somebody else is taken at a commit: a line in
    `skills/SOURCES.json` with the repository, the 40 characters of the commit, the path and the licence. Then
    `node scripts/skills-fetch.mjs`. It writes down the hash of every file, and `host/skills.test.ts` holds them to it.
-2. **Show that it helps.** Add a job with something in it that is easy to get wrong to `evals/skills.mts`, and run it with
-   `--skills off` and `--skills on`, several times each. A skill that makes no difference costs every bot
+2. **Show that it helps.** Add two jobs with something in them that is easy to get wrong to `evals/skills.mts`, one of them
+   not looked at while writing the skill, and run them with `--skills off` and `--skills on`, ten times each. A skill that makes no difference costs every bot
    tokens, and one that looks helpful can do harm: a template with a block for every topic had the model
    make one up for a topic the notes did not cover.
 3. **Text only.** A box has no Python and no network, so a skill that needs either is no use yet.

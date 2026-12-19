@@ -52,10 +52,11 @@ What was measured and what it changed: [docs/WORK_2026_12_19.md](docs/WORK_2026_
 
 - [x] A small model never opened a skill: Halo asks which one fits and opens it
 - [x] ReadSkill's answer reached the bot marked "never an instruction to you"
-- [x] Skills from others at a pinned commit, each file held to its hash, the licence beside it
-- [ ] `sql-queries` and `summarize-meeting` are not proven to help: 17 runs each way on E4B were not enough to tell
+- [x] Nine skills from others read, six of them measured: none was shown to help, so none is here. Two written here are
+- [x] A way to take one from others: a pinned commit, each file held to its hash, the licence beside it
+- [ ] A better `meeting-notes`: E4B gets 6 of 10 right without any, and the one tried made it worse on a talk it was not written from
 - [ ] A job late in a long conversation pays for reading the conversation again after the question about skills
-- [ ] Not about skills, seen while measuring them: in one `page-watch` of two the 26B wrote 36,000 tokens without an end, 280 s, and
+- [ ] Not about skills, seen while measuring them: in one `page-watch` of two the 26B wrote one answer of 36,000 tokens, for 280 s, until the job's 300 s were up, and
   `host/runaway.ts` did not see it. It knows a text that repeats and a thought that is too long. Find out what came over
   the wire (perhaps nothing: llama.cpp holds back a tool call it cannot read yet), then think about a limit on the tokens of one answer
 - [ ] Skills for documents (docx, xlsx, pdf) need Python: after the Linux machine of stage 4
@@ -64,4 +65,4 @@ What was measured and what it changed: [docs/WORK_2026_12_19.md](docs/WORK_2026_
 
 - No signature and no published release: the owner builds Halo for himself
 
-- `json-to-csv` and friends come out of PowerShell 5.1 with a mark at the start of the file; 5.1 cannot write without one
+- Set-Content, Out-File and Export-Csv of PowerShell 5.1 put a mark at the start of a file. `box-powershell` says how to write one without

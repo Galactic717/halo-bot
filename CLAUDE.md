@@ -27,7 +27,7 @@
   when `asksBeforeNewSites` is on. Whatever Halo tells the model or writes to its log that names a folder goes through `unnamed` in `folders.ts`.
 - `electron/` — main process, IPC, per-bot browser (`computer.ts`, `page.ts`), local models, phone, box files.
 - `src/` — React renderer. Conversations live in `conversations.ts`, outside React, so a streaming bot redraws one message.
-- `skills/` — skills every bot comes with, pinned in `skills/SOURCES.json` (`scripts/skills-fetch.mjs`). A small model does not open one by itself, so `host/skills.ts` `chooseSkill` asks it
+- `skills/` — skills every bot comes with. One taken from somebody else is pinned and hashed in `skills/SOURCES.json` (`scripts/skills-fetch.mjs`). A small model does not open one by itself, so `host/skills.ts` `chooseSkill` asks it
   which one fits, in a request of its own, and the runner opens that one. None goes in without `evals/skills.mts` run both ways.
 - `host/shelltext.ts` splits a PowerShell command; the gate, the floor and the review all read it through that.
 - `scripts/verify.mts` — scripted-model end-to-end checks of the gate, fence, floor and a real job.

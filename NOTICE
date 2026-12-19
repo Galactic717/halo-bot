@@ -65,12 +65,6 @@ Hermes Agent — https://github.com/NousResearch/hermes-agent
   host/scheduler.ts (routine preflight, failure streak, continuity).
 
 --------------------------------------------------------------------------------
-PM Skills — https://github.com/phuryn/pm-skills
-
-  MIT License. Its text is beside each skill taken from it, in skills/*/LICENSE (installed:
-  resources/skills/*/LICENSE). Which, and at which commit: skills/SOURCES.json.
-
---------------------------------------------------------------------------------
 Electron, Chromium, React, the other npm packages in the window and Rust's standard library carry their
 own licences. Installed, they lie beside this file: LICENSE.electron.txt, LICENSES.chromium.html,
 LICENSES.npm.md and LICENSES.rust.html.

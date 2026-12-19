@@ -50,8 +50,8 @@ first, and the record of that decision is written before the action runs.
   Ready-made ones for a morning brief, a check-in and a page to watch. A routine that only fails says so
   once and switches itself off after three.
 - **Learns.** Memory you can read and edit as text, skills a bot writes for itself, and skills it takes
-  from watching you do a task once. Three come with it: data files in PowerShell, SQL and the notes of a meeting.
-  Halo finds the one a request is for and opens it before the bot starts.
+  from watching you do a task once. Two come with it: data files in PowerShell, and SQL.
+  For a local model Halo finds the one a job is for and opens it before the bot starts; a large one picks for itself.
 
 <img src="docs/screenshots/work.png" width="900" alt="The Work screen: a permission request to answer, a bot at work with its plan, and the next scheduled runs">
 
@@ -233,6 +233,7 @@ electron/   window, IPC, the bots' browsers, local models, phone, teaching, webh
 host/       the runtime: turns, tools, policy, history, memory, scheduler, plugins, provider
 src/        the window: React
 native/     halo-box, the Rust helper that runs a command in the bot's own AppContainer
+skills/     the skills every bot comes with
 evals/      the live jobs
 docs/       where the project stands, and the record of the work on it
 ```
@@ -244,7 +245,7 @@ bot with its chat, memory, skills and box. Keys and sign-ins are sealed with the
 
 | Command | What it checks |
 |---|---|
-| `npm test` | 330 tests on Node's own runner: the gate, the box against the real kernel, turns against a scripted model, plugins and Telegram against stand-in servers |
+| `npm test` | 348 tests on Node's own runner: the gate, the box against the real kernel, turns against a scripted model, plugins and Telegram against stand-in servers |
 | `npm run verify` | the whole loop against a scripted model, the floor with every switch turned the wrong way, one real job over both tool protocols |
 | `npm run verify:browser` | the real browser against pages built to be awkward |
 | `npm run verify:package` | the packaged app: what is in it, whose licences go with it, and that a copy with one changed word does not start |

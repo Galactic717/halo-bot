@@ -33,7 +33,8 @@ The boundaries this project claims, which are the ones worth attacking:
 | An installed Halo takes its box helper from its own folder only | `host/box.ts` `helperPath` |
 | A box command that cannot be confined is refused, never run with the user's rights | `host/tools/core.ts` `runShell`, `host/box.ts` `confinementProblem` |
 | Anything from outside is fenced and cannot forge the marker | `host/fence.ts` |
-| A skill that comes with Halo is the file that was read before it went in, at a pinned commit, and nothing in it runs; a skill a bot saved itself reaches it as data, not as Halo's word | `skills/SOURCES.json`, `host/skills.ts`, `host/fence.ts`; `host/skills.test.ts` |
+| What a skill says that a bot saved itself, or brought with it in a file, reaches the model as data and not as Halo's word, and cannot take the name of one that comes with Halo. Nothing in a skill runs | `host/skills.ts`, `host/fence.ts`; `host/skills.test.ts` |
+| A skill taken from somebody else is the one that was read, at a pinned commit, every file held to its hash when Halo is tested and built | `skills/SOURCES.json`, `scripts/skills-fetch.mjs`; `host/skills.test.ts` |
 | Every gated action is recorded before it runs | `host/audit.ts`, `host/runner.ts` `gate` |
 | A row changed, removed, inserted or cut off the end of the trail afterwards is detected | `host/audit.ts` `verify` |
 | A `ref` resolves against the page Halo actually looked at | `electron/computer.ts` |
@@ -115,7 +116,7 @@ Stated so nobody has to discover them:
   file lands behind the link. It never replaces anything.
 - **While you teach a bot, its browser goes where the page goes.** You are the one sitting at it.
 - **`runAsNode` is on,** since plugins that come through `npx` are run by it. Whoever can start programs as you
-  can use Halo's as a plain Node. `halo-box.exe` lies beside the archive and no fuse covers it. Nothing is
+  can use Halo's as a plain Node. `halo-box.exe` and the skills lie beside the archive and no fuse covers them. Nothing is
   signed yet.
 - **What leaves is recognised by its pieces, not its meaning.** A code from a file in an address stops for
   the user. The same code spelled out in words, cut into bits or told in other words does not. The check
@@ -124,6 +125,8 @@ Stated so nobody has to discover them:
   the lists are in English, Ukrainian and Russian (`host/risk.ts`).
 - **What a hosted plugin is sent leaves this computer,** and so does everything said over Telegram,
   which is not end to end encrypted for bots.
+- **The name and the description of a skill a bot saved stand in its instructions,** on one line and cut short,
+  as its memory does. A page that gets a bot to save something gets that much said to it later, unmarked.
 - **Smart review is a model.** It sees rule-passing actions and can refuse them, but it is
   probabilistic and can itself be argued with. It is a layer, not the boundary.
 - **The hardline floor is a pattern list.** It stops the obvious disasters with every switch turned
