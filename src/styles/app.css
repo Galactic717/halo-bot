@@ -756,7 +756,7 @@ button {
 }
 
 .setting-row:last-child { border-bottom: none; }
-.setting-row__text { flex: 1; }
+.setting-row__text { flex: 1; min-width: 0; }
 .setting-row__desc { color: var(--text-secondary); font-size: var(--text-sm); margin-top: 2px; }
 
 .switch {

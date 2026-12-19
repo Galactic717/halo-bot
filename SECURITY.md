@@ -28,6 +28,7 @@ The boundaries this project claims, which are the ones worth attacking:
 | The hardline floor refuses whatever the settings say | `host/policy.ts` `HARDLINE` |
 | A bot's shell cannot write outside its box, or read or write another bot's box | `native/halo-box`, `host/box.ts`; tests in `host/box.test.ts` |
 | A bot's shell cannot read the user's files, and has no network unless that bot is given it | the same AppContainer; `host/box.test.ts` |
+| A command on a bot's Linux machine sees that bot's box and nothing else of this computer, has no network and no capabilities, and leaves nothing running | `host/linux.ts`; `host/linux.test.ts`, where there is a machine |
 | A command in a box is handed its three standard streams and no other handle of Halo's | `native/halo-box`; `host/box.test.ts` |
 | What Halo's own tools read and write for a bot is in its box, also when a folder is swapped for a link while they do it | `host/boxfile.ts`, which asks the open file where it is; `host/boxfile.test.ts` |
 | An installed Halo takes its box helper from its own folder only | `host/box.ts` `helperPath` |
@@ -97,6 +98,11 @@ Stated so nobody has to discover them:
   address or a form stops for you, so does an address at home and a button that sends, buys or deletes, your
   rules hold, and its shell has no network. A page that talks it round can still have it carry what it knows
   to anywhere in words that check does not know.
+- **The Linux machine is a container,** in a virtual machine WSL keeps for all of them. What parts a bot's command from
+  this computer is that virtual machine and the one folder put into it; what parts two bots' commands, when they run
+  at the same moment, is Linux's own containers.
+- **The rules that stop a dangerous command were written for PowerShell.** Bash and Python have ways to say the same that
+  they do not know. On the Linux machine such a command reaches the bot's own box and nothing else.
 - **The browser is not in the box.** It works in Halo's own process, and its cookie jar is per bot.
 - **A site on the list is trusted whole,** and so is everything anybody can put up on it. What a listed page
   loads for itself, its frames, scripts and downloads, may come from anywhere, and what a bot types into it
@@ -116,7 +122,7 @@ Stated so nobody has to discover them:
   file lands behind the link. It never replaces anything.
 - **While you teach a bot, its browser goes where the page goes.** You are the one sitting at it.
 - **`runAsNode` is on,** since plugins that come through `npx` are run by it. Whoever can start programs as you
-  can use Halo's as a plain Node. `halo-box.exe` and the skills lie beside the archive and no fuse covers them. Nothing is
+  can use Halo's as a plain Node. `halo-box.exe`, the skills and the recipe of the Linux machine lie beside the archive and no fuse covers them. Nothing is
   signed yet.
 - **What leaves is recognised by its pieces, not its meaning.** A code from a file in an address stops for
   the user. The same code spelled out in words, cut into bits or told in other words does not. The check

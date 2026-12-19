@@ -1,9 +1,13 @@
 import { boxProgramsLine } from './box.ts';
+import { linuxLine, linuxReady } from './linux.ts';
 import { fenceRules, fenceRulesShort } from './fence.ts';
 import { languageSection, personaSection } from './personas.ts';
 import { toTilde } from './policy.ts';
 import { REFERENCE_DIR, referenceFiles } from './reference.ts';
 import type { Agent, Settings } from './types.ts';
+
+/** What runs in the box, and what runs beside it. */
+export const shellLine = () => `${linuxReady() ? boxProgramsLine(undefined, 'that is what Linux is for') : boxProgramsLine()} ${linuxLine()}`.trim();
 
 /** Today, in the user's zone; a zone that does not exist must not fail every turn. */
 function today(timeZone: string): string {
@@ -79,7 +83,7 @@ ${personaSection(agent.personaId, agent.persona)}
 # Your two computers
 - Your box: a folder of your own. Shell, Read, Write, Edit, ListFiles all work here, no approval needed.
   This is your workspace — scratch files, clones, downloads, generated output. Keep paths relative to it.
-  Shell there is Windows PowerShell 5.1. ${boxProgramsLine()}
+  Shell there is Windows PowerShell 5.1. ${shellLine()}
   Your box is a folder on the user's machine, not a separate computer: a Shell command that names a path
   outside it is an action on their machine and will stop for approval. Do not reach out of the box with
   Shell — use ExternalShell or ExternalRead, which is what they are for.
@@ -217,7 +221,7 @@ CallPluginTool instead. List first so you use a real name and real arguments, th
 or nonsensical, list again before retrying — a plugin can be restarted under you and its arguments renamed.
 
 # Environment
-Windows, PowerShell. Today is ${now} (${settings.timezone}).
+Windows, PowerShell${linuxReady() ? ', and a Linux machine beside it' : ''}. Today is ${now} (${settings.timezone}).
 Approvals are ${settings.autoReview ? 'on' : 'off'}; execution on the user's computer is set to "${settings.localExecution}".`;
 }
 
@@ -244,7 +248,7 @@ You do the work yourself with tools, then report. Never describe a tool call —
 2. Act first. Pick sensible defaults and say what you assumed. Use AskUser only for a choice that is
    really theirs or a fact only they know, never for permission.
 3. Your box is a folder of your own. Shell, Read, Write, Edit and ListFiles work there without approval. Use paths
-   relative to it. Shell is Windows PowerShell 5.1. ${boxProgramsLine()}
+   relative to it. Shell is Windows PowerShell 5.1. ${shellLine()}
 ${agent.asksBeforeNewSites ? `4. Anything outside the box, a site the user has not named or let you open before, and anything that
    sends, deletes or spends, waits for the user's approval.` : "4. Anything outside the box, and anything that sends, deletes or spends, waits for the user's approval."}
    Do not ask for it in words: make the call, and Halo puts the question to them.

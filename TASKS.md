@@ -59,7 +59,18 @@ What was measured and what it changed: [docs/WORK_2026_12_19.md](docs/WORK_2026_
 - [ ] Not about skills, seen while measuring them: in one `page-watch` of two the 26B wrote one answer of 36,000 tokens, for 280 s, until the job's 300 s were up, and
   `host/runaway.ts` did not see it. It knows a text that repeats and a thought that is too long. Find out what came over
   the wire (perhaps nothing: llama.cpp holds back a tool call it cannot read yet), then think about a limit on the tokens of one answer
-- [ ] Skills for documents (docx, xlsx, pdf) need Python: after the Linux machine of stage 4
+
+## Stage 4, a Linux machine
+
+What it is and what holds it: [docs/WORK_2026_12_19_LINUX.md](docs/WORK_2026_12_19_LINUX.md).
+
+- [x] A fresh machine for every command: Python, LibreOffice, OCR, Chromium; offline, with the box and nothing else of this computer
+- [ ] A desktop in it that a bot can look at and click. Xvfb and Chromium are in the image, nothing uses them together yet
+- [ ] A network for it, once it is known what a container with one reaches on this computer
+- [ ] Clearing `/tmp` there is asked about and need not be
+- [ ] Not about Linux: Read, Edit and the Files pane read a file whole before they cut it, so an enormous one could bring Halo down
+- [ ] Not about Linux: Office files with macros are not on the list of files Halo does not open by itself (`electron/window-guard.ts`)
+- [x] Jobs on real documents, and a skill for them that did not help and is not here
 
 ## Known and left
 

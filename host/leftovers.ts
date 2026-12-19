@@ -1,6 +1,6 @@
 // What a turn left behind, read off the disk and not off what the bot says: whether anything in its box
 // changed, and which files it was shown and never opened.
-import { lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { fstatSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { withBoxFile } from './boxfile.ts';
 
@@ -63,13 +63,16 @@ export async function whatIsNew(box: string, before: string, since: number): Pro
   const written = fresh.filter((f) => f.at >= since);
   const texts: string[] = [];
   for (const { path } of written.slice(0, SHOWN_FILES)) {
-    const text = await withBoxFile(box, path, 'r', (file) => readFileSync(file, 'utf8').replace(/^\uFEFF/, '')).catch(() => '\0');
+    const text = await withBoxFile(box, path, 'r', (file) => (fstatSync(file).size > BIG ? '\0' : readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))).catch(() => '\0');
     if (text.slice(0, 2000).includes('\0')) continue;
     texts.push(`${name(path)}:\n${text.slice(0, SHOWN_EACH)}${text.length > SHOWN_EACH ? `\n[… ${text.length - SHOWN_EACH} more characters]` : ''}`);
   }
   const list = (title: string, of: typeof fresh) => (of.length ? [`${title}: ${of.slice(0, 20).map((f) => name(f.path)).join(', ')}${of.length > 20 ? ` and ${of.length - 20} more` : ''}`] : []);
   return [...texts, ...list('Also written', written.slice(SHOWN_FILES)), ...list('Moved or renamed to', moved)].join('\n\n');
 }
+
+/** A file can be made enormous in a moment, and this one would be read whole only to show its first lines. */
+const BIG = 4_000_000;
 
 /** More than a few is a full box, not a hint. */
 const HINT = 6;

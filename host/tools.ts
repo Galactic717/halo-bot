@@ -44,6 +44,8 @@ export const CORE_TOOL_NAMES = [
   'SendMessage',
   'AskUser',
   'Shell',
+  // Only where there is a machine: see builtinSchemas in runner.ts.
+  'Linux',
   'Read',
   'Write',
   'Edit',

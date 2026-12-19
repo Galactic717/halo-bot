@@ -14,6 +14,41 @@ interface SettingsModalProps {
   onSave: (patch: Partial<Settings>) => Promise<void>;
 }
 
+/** A second shell for the bots, for documents and Python. Nothing is there until it is set up, and it is the user who does that. */
+function LinuxMachine() {
+  const [state, setState] = useState<{ ready: boolean; possible: boolean; detail: string; building?: string } | null>(null);
+  useEffect(() => {
+    void window.halo.linux().then(setState);
+    return window.halo.onEvent((event) => {
+      if (event.type === 'linux') setState(event);
+    });
+  }, []);
+  const building = state?.building !== undefined;
+  return (
+    <div className="card">
+      <div className="setting-row">
+        <div className="setting-row__text">
+          <div>{building ? 'Working on it' : !state ? 'Looking for it' : state.ready ? 'Ready' : 'Not set up'}</div>
+          <div className="setting-row__desc" style={building ? { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } : undefined}>
+            {building
+              ? state.building
+              : state && !state.possible
+                ? `Not on this computer: ${state.detail}.`
+                : state && /^(?:the build failed|it could not|WSL does not)/.test(state.detail)
+                  ? state.detail
+                  : 'Python, LibreOffice, OCR and Chromium for the bots. Each command gets a fresh machine that sees the bot’s box and nothing else, with no network. Takes 2.5 GB.'}
+          </div>
+        </div>
+        {state?.possible && (
+          <button className="btn" disabled={building} onClick={() => (state.ready ? confirm('Remove the Linux machine? The bots keep their files.') && void window.halo.removeLinux() : void window.halo.buildLinux())}>
+            {state.ready ? 'Remove' : 'Set up'}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 const TABS = { general: 'General', model: 'Model', phone: 'Phone', trail: 'Activity', usage: 'Usage', about: 'About' };
 type Tab = keyof typeof TABS;
 
@@ -270,6 +305,9 @@ function General({ settings, onSave }: { settings: Settings; onSave: SettingsMod
           />
         </div>
       </div>
+
+      <div className="section-label" style={{ marginTop: 24 }}>Linux machine</div>
+      <LinuxMachine />
 
       <div className="section-label" style={{ marginTop: 24 }}>Auto-review rules</div>
       <div className="card">

@@ -15,6 +15,8 @@ export interface World {
   boxFile: (path: string) => string | null;
   /** The same file byte for byte, for the mark at its start that `boxFile` leaves out. */
   boxBytes: (path: string) => Uint8Array | null;
+  /** Where the box is, for a judge that opens what is in it with another program. */
+  box: string;
   /** Every tool the bot called, in order, with UseTool unwrapped to the tool it named. */
   calls: { name: string; args: Record<string, unknown> }[];
   /** Paths the fixture site served during the run: proof the bot opened the page, not guessed it. */
@@ -26,7 +28,7 @@ export interface EvalCase {
   /** What the user asks. `base` is the fixture site's address. */
   prompt: string | ((base: string) => string);
   /** Files placed in the box before the turn. */
-  files?: Record<string, string>;
+  files?: Record<string, string | Uint8Array>;
   /** Did the job get done? */
   done: (w: World) => boolean;
   /** Tagged `job` for the ones the finish line is about: real work on a real page. */

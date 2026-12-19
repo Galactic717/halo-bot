@@ -486,6 +486,8 @@ export type HaloEvent =
   | { type: 'focus'; agentId: string }
   | { type: 'teaching'; agentId: string; recording: boolean; seconds: number; steps: number }
   | { type: 'confinement'; confined: boolean; detail: string }
+  /** The Linux machine, and while it is being set up the last line of the build. */
+  | { type: 'linux'; ready: boolean; possible: boolean; detail: string; building?: string }
   | { type: 'provider'; ok: boolean; baseUrl: string; model: string; error?: string; kind?: 'unreachable' | 'model' }
   | { type: 'routines'; routines: Routine[] }
   | { type: 'settings'; settings: Settings }

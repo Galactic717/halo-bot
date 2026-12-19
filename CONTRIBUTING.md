@@ -52,6 +52,7 @@ src/        renderer: React
 native/     halo-box — a Rust helper that runs a box command in the bot's own AppContainer
 scripts/    build, icons, and verify.mts — the end-to-end harness
 skills/     the skills every bot comes with, and where each was taken from
+linux/      the recipe of the bots' Linux machine; a change to it is a new image for everybody who has one
 evals/      the jobs scripts/job.mts gives a live model, and how each is judged
 docs/       where the project stands, the notes on OpenBot and Hermes, and a record of every pass over this code
 ```
@@ -80,7 +81,7 @@ A skill in `skills/` reaches every bot as Halo's own word, not as data from outs
    not looked at while writing the skill, and run them with `--skills off` and `--skills on`, ten times each. A skill that makes no difference costs every bot
    tokens, and one that looks helpful can do harm: a template with a block for every topic had the model
    make one up for a topic the notes did not cover.
-3. **Text only.** A box has no Python and no network, so a skill that needs either is no use yet.
+3. **Text only.** A box has no Python and no network. The Linux machine has Python, and not everybody has the machine.
 
 ## Reporting a security issue
 

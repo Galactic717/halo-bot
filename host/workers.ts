@@ -1,4 +1,5 @@
 // Work that goes on beside the conversation: background workers with a handful of tools, and long commands.
+import { linuxReady } from './linux.ts';
 import { canSee, estimateTokens, fitHistory, repairHistory } from './context.ts';
 import { fenceContent, fenceToolResult } from './fence.ts';
 import { textTokens } from './history.ts';
@@ -159,7 +160,7 @@ export class Workers {
     try {
       const allowed = SUBAGENT_TOOLS[run.kind];
       if (!allowed) throw new Error(`there is no "${String(run.kind)}" worker; use browser, research or shell`);
-      const tools = TOOLS.filter((t) => allowed.includes(t.schema.name)).map((t) => t.schema);
+      const tools = TOOLS.filter((t) => allowed.includes(t.schema.name) && (t.schema.name !== 'Linux' || linuxReady())).map((t) => t.schema);
       // A worker dispatched by a bot runs on that bot's model, the same as the bot's own turns.
       const provider = this.host.provider(agentId);
       const ctx = this.host.context(agentId, signal, (text) => {
@@ -202,7 +203,7 @@ export class Workers {
           if (signal.aborted) break;
           run.steps.push(`${call.name} ${JSON.stringify(call.args).slice(0, 90)}`);
           const tool = TOOLS_BY_NAME.get(call.name);
-          const { output, imagePath }: ToolResult = tool && allowed.includes(call.name) ? await this.call(ctx, tool, call.args, signal, history) : { output: `${call.name} is not available to you.` };
+          const { output, imagePath }: ToolResult = tool && tools.some((t) => t.name === call.name) ? await this.call(ctx, tool, call.args, signal, history) : { output: `${call.name} is not available to you.` };
           history.push({ role: 'tool', tool_call_id: call.id, name: call.name, content: output });
           if (imagePath) pictures.push(imagePath);
         }
