@@ -68,7 +68,9 @@ What it is and what holds it: [docs/WORK_2026_12_19_LINUX.md](docs/WORK_2026_12_
 - [ ] A desktop in it that a bot can look at and click. Xvfb and Chromium are in the image, nothing uses them together yet
 - [ ] A network for it, once it is known what a container with one reaches on this computer
 - [ ] Clearing `/tmp` there is asked about and need not be
-- [ ] Skills for documents, if the jobs in `evals/documents.mts` show that one is needed
+- [ ] Not about Linux: Read, Edit and the Files pane read a file whole before they cut it, so an enormous one could bring Halo down
+- [ ] Not about Linux: Office files with macros are not on the list of files Halo does not open by itself (`electron/window-guard.ts`)
+- [x] Jobs on real documents, and a skill for them that did not help and is not here
 
 ## Known and left
 

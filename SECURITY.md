@@ -101,6 +101,8 @@ Stated so nobody has to discover them:
 - **The Linux machine is a container,** in a virtual machine WSL keeps for all of them. What parts a bot's command from
   this computer is that virtual machine and the one folder put into it; what parts two bots' commands, when they run
   at the same moment, is Linux's own containers.
+- **The rules that stop a dangerous command were written for PowerShell.** Bash and Python have ways to say the same that
+  they do not know. On the Linux machine such a command reaches the bot's own box and nothing else.
 - **The browser is not in the box.** It works in Halo's own process, and its cookie jar is per bot.
 - **A site on the list is trusted whole,** and so is everything anybody can put up on it. What a listed page
   loads for itself, its frames, scripts and downloads, may come from anywhere, and what a bot types into it
@@ -120,7 +122,7 @@ Stated so nobody has to discover them:
   file lands behind the link. It never replaces anything.
 - **While you teach a bot, its browser goes where the page goes.** You are the one sitting at it.
 - **`runAsNode` is on,** since plugins that come through `npx` are run by it. Whoever can start programs as you
-  can use Halo's as a plain Node. `halo-box.exe` and the skills lie beside the archive and no fuse covers them. Nothing is
+  can use Halo's as a plain Node. `halo-box.exe`, the skills and the recipe of the Linux machine lie beside the archive and no fuse covers them. Nothing is
   signed yet.
 - **What leaves is recognised by its pieces, not its meaning.** A code from a file in an address stops for
   the user. The same code spelled out in words, cut into bits or told in other words does not. The check
