@@ -2,6 +2,7 @@
 import { existsSync, fstatSync, readFileSync } from 'node:fs';
 import { relative, basename } from 'node:path';
 import { entriesOf, fill, withBoxFile } from '../boxfile.ts';
+import { runLinux } from '../linux.ts';
 // Type-only on the way back (scheduler imports Runner as a type), so this is not a runtime cycle.
 import { str, num, clip, boxOf, boxPath, fileKind, runShell, type Tool } from './core.ts';
 
@@ -35,6 +36,29 @@ export const WORKSPACE_TOOLS: Tool[] = [
       }
       const box = { dir: boxOf(ctx), network: ctx.store.getAgent(ctx.agentId)?.boxNetwork === true };
       const { code, out } = await runShell(str(args.command), cwd, ctx.signal, num(args.timeout_ms, 120_000), box);
+      return { output: clip(`exit ${code}\n${out || '(no output)'}`), isError: code !== 0 };
+    },
+  },
+
+  {
+    schema: {
+      name: 'Linux',
+      description:
+        'Run a bash command on your Linux machine. It has Python 3 with pandas, openpyxl, python-docx, python-pptx, pypdf and matplotlib, Node, LibreOffice (soffice), pandoc, pdftotext, tesseract (eng, ukr), ffmpeg, ImageMagick and Chromium. Your box is /box, and only what is written there is kept: each command gets a fresh machine. No network.',
+      parameters: {
+        type: 'object',
+        properties: {
+          command: { type: 'string', description: "bash. A longer script: write it to a file first, or python3 - <<'PY' ... PY" },
+          cwd: { type: 'string', description: 'Directory inside your box. Defaults to the box root.' },
+          timeout_ms: { type: 'number' },
+        },
+        required: ['command'],
+      },
+    },
+    surface: 'shell',
+    async run(ctx, args) {
+      const box = boxOf(ctx);
+      const { code, out } = await runLinux(str(args.command), box, str(args.cwd) ? boxPath(ctx, str(args.cwd)) : box, ctx.signal, num(args.timeout_ms, 180_000));
       return { output: clip(`exit ${code}\n${out || '(no output)'}`), isError: code !== 0 };
     },
   },

@@ -20,7 +20,7 @@ export interface SubagentRun {
 export const SUBAGENT_TOOLS: Record<SubagentKind, string[]> = {
   browser: ['Browser', 'Screenshot', 'WebFetch', 'WebSearch', 'Read', 'Write'],
   research: ['WebSearch', 'WebFetch', 'Read', 'Write'],
-  shell: ['Shell', 'AwaitShell', 'Read', 'Write', 'Edit', 'ListFiles'],
+  shell: ['Shell', 'Linux', 'AwaitShell', 'Read', 'Write', 'Edit', 'ListFiles'],
 };
 
 export function subagentSystemPrompt(kind: SubagentKind, parentName: string): string {

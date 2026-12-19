@@ -662,6 +662,7 @@ export function decide(
 export function intentOf(toolName: string): Intent | undefined {
   switch (toolName) {
     case 'Shell':
+    case 'Linux':
     case 'ExternalShell':
       return 'run_command';
     case 'Read':
@@ -736,6 +737,11 @@ function describe(toolName: string, args: Record<string, unknown>, boxDir: strin
         outsideBox,
         ...(intent ? { intent } : {}),
       };
+    }
+    case 'Linux': {
+      // It sees the box and nothing else of this computer, so no path in the command reaches outside.
+      const command = pick('command');
+      return { summary: `Run "${firstWords(command)}" on its Linux machine`, detail: command, command, ...(intent ? { intent } : {}) };
     }
     case 'ExternalRead':
       return { summary: `Read ${onDisk('path')} from your computer`, detail: onDisk('path'), path: onDisk('path'), ...(intent ? { intent } : {}) };

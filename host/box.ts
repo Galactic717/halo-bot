@@ -157,8 +157,8 @@ export async function findBoxPrograms(dir: string, resourcesPath?: string): Prom
 }
 
 /** One sentence for the prompt, once the box has been asked. */
-export function boxProgramsLine(found = inBox): string {
+export function boxProgramsLine(found = inBox, instead = 'write PowerShell instead'): string {
   if (!found) return '';
   const missing = HABITS.filter((name) => !found.includes(name));
-  return [found.length ? `It also has ${found.join(', ')}.` : '', missing.length ? `There is no ${missing.join(', no ')} in it: write PowerShell instead.` : ''].filter(Boolean).join(' ');
+  return [found.length ? `It also has ${found.join(', ')}.` : '', missing.length ? `There is no ${missing.join(', no ')} in it: ${instead}.` : ''].filter(Boolean).join(' ');
 }

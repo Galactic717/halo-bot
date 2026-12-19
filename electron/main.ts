@@ -4,6 +4,7 @@ import { totalmem } from 'node:os';
 import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, copyFileSync, statSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { Store } from '../host/store';
+import { findLinux } from '../host/linux.ts';
 import { Runner } from '../host/runner';
 import { enabledSlot, Scheduler } from '../host/scheduler';
 import { clampTriggers, nextRun } from '../host/triggers';
@@ -1024,6 +1025,7 @@ if (!app.requestSingleInstanceLock()) {
       emit({ type: 'confinement', ...result });
       if (result.confined) void findBoxPrograms(join(app.getPath('userData'), 'confinement-probe'), process.resourcesPath).then((found) => log('info', 'box.programs', { found: found.join(', ') }));
     });
+    void findLinux(join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'linux')).then((found) => log('info', 'linux.machine', { ...found }));
     scheduler = new Scheduler(store, runner, emit);
     local = new LocalModelControl(store, emit, () => void checkProvider(true));
     registerIpc();

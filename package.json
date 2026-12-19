@@ -116,6 +116,10 @@
       {
         "from": "skills",
         "to": "skills"
+      },
+      {
+        "from": "linux",
+        "to": "linux"
       }
     ],
     "publish": null

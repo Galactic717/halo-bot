@@ -1,4 +1,5 @@
 // Work that goes on beside the conversation: background workers with a handful of tools, and long commands.
+import { linuxReady } from './linux.ts';
 import { canSee, estimateTokens, fitHistory, repairHistory } from './context.ts';
 import { fenceContent, fenceToolResult } from './fence.ts';
 import { textTokens } from './history.ts';
@@ -159,7 +160,7 @@ export class Workers {
     try {
       const allowed = SUBAGENT_TOOLS[run.kind];
       if (!allowed) throw new Error(`there is no "${String(run.kind)}" worker; use browser, research or shell`);
-      const tools = TOOLS.filter((t) => allowed.includes(t.schema.name)).map((t) => t.schema);
+      const tools = TOOLS.filter((t) => allowed.includes(t.schema.name) && (t.schema.name !== 'Linux' || linuxReady())).map((t) => t.schema);
       // A worker dispatched by a bot runs on that bot's model, the same as the bot's own turns.
       const provider = this.host.provider(agentId);
       const ctx = this.host.context(agentId, signal, (text) => {
