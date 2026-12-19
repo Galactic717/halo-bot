@@ -107,6 +107,8 @@ export interface RunnerOptions {
   patienceMs?: { user: number; event: number };
   /** How long a local model must be idle before it is asked to remember things. */
   memoryDelayMs?: number;
+  /** The app's own `skills/` folder: the skills that come with Halo, the same for every bot. */
+  skillsDir?: string;
 }
 
 /** This many more failures than successes and the bot is told that "it cannot be done" is an answer; twice that, and the turn ends. */
@@ -126,6 +128,7 @@ export class Runner implements RunnerPort {
   private emitEvent: (event: HaloEvent) => void;
   private notify?: (agent: Agent, message: Message) => void;
   private mcp?: McpManager;
+  private skillsDir?: string;
   readonly audit: AuditLog;
   private approvals: Approvals;
   private workers: Workers;
@@ -160,6 +163,7 @@ export class Runner implements RunnerPort {
     this.emitEvent = opts.emit;
     this.notify = opts.notify;
     this.mcp = opts.mcp;
+    this.skillsDir = opts.skillsDir;
     this.patienceMs = opts.patienceMs ?? { user: 120_000, event: 15_000 };
     this.memoryDelayMs = opts.memoryDelayMs ?? 45_000;
     this.audit = new AuditLog(opts.store.root);
@@ -384,7 +388,7 @@ export class Runner implements RunnerPort {
 
   skills(agentId: string): SkillStore {
     let store = this.skillStores.get(agentId);
-    if (!store) this.skillStores.set(agentId, (store = new SkillStore(this.store, agentId)));
+    if (!store) this.skillStores.set(agentId, (store = new SkillStore(this.store, agentId, this.skillsDir)));
     return store;
   }
 
@@ -880,7 +884,7 @@ export class Runner implements RunnerPort {
     const { agent } = turn;
     const { signal } = turn.abort;
     const provider = providerFor(this.store.getSettings().provider, agent);
-    const tools = withoutTools ? [] : this.toolSchemas(this.compact(agent));
+    const tools = withoutTools ? [] : this.toolSchemas(this.compact(agent), agent.id);
     const sees = await canSee(provider);
     // Kept in step with the running version rather than with whatever version created the box.
     await ensureReference(this.store.boxDir(agent.id));
@@ -984,9 +988,11 @@ export class Runner implements RunnerPort {
     return [...this.builtinSchemas(), ...(this.mcp?.toolSchemas() ?? [])];
   }
 
-  private toolSchemas(compact = false): ToolSchema[] {
+  private toolSchemas(compact = false, agentId = ''): ToolSchema[] {
     if (compact) {
       const core = new Set<string>(CORE_TOOL_NAMES);
+      // A bot with nothing to read is not handed the tool that reads it: each schema costs a small model attention.
+      if (!agentId || this.skills(agentId).list().length === 0) core.delete('ReadSkill');
       return [...TOOLS.filter((t) => core.has(t.schema.name)).map((t) => t.schema), FIND_TOOL, USE_TOOL];
     }
     const base = this.builtinSchemas();
@@ -1017,7 +1023,8 @@ export class Runner implements RunnerPort {
         .listRoutines()
         .filter((r) => r.agentId === agent.id)
         .map((r) => `${r.name} — ${describeTriggers(r.triggers)}${r.enabled ? '' : ' (disabled)'}`),
-      skills: this.skills(agent.id).list().map((s) => `${s.name} — ${s.description}`),
+      // Shortened: twenty skills of 1,000 characters of description each would be most of a small model's prompt.
+      skills: this.skills(agent.id).list().map((s) => `${s.name} — ${s.description.length > 200 ? `${s.description.slice(0, 197).trimEnd()}...` : s.description}`),
       channels: this.store
         .listChannels()
         .filter((c) => c.memberIds.includes(agent.id))
@@ -1147,7 +1154,7 @@ export class Runner implements RunnerPort {
     attach({});
 
     if (call.name === 'FindTool') {
-      const onWire = new Set(this.toolSchemas(true).map((t) => t.name));
+      const onWire = new Set(this.toolSchemas(true, turn.agent.id).map((t) => t.name));
       return end('done', { output: findTools(String(call.args.query ?? ''), this.availableTools().filter((t) => !onWire.has(t.name))) });
     }
     if (this.mcp && call.name === 'ListPluginTools') {

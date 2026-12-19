@@ -117,6 +117,10 @@ export interface Skill {
   description: string;
   body: string;
   updatedAt: number;
+  /** One of the skills that come with Halo: the same for every bot, and not the bot's to delete. */
+  builtIn?: boolean;
+  /** Files beside a skill's SKILL.md, which its body names and ReadSkill reads. */
+  files?: string[];
 }
 
 /** One line of the plan a bot keeps for a longer job. */

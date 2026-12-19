@@ -1,18 +1,95 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { join, relative, resolve, isAbsolute } from 'node:path';
 import { writeFileSafe } from './files.ts';
 import type { Store } from './store.ts';
 import type { Skill } from './types.ts';
 
 /**
- * Skills are reusable recipes ("use this when …"), separate from routines:
- * a routine fires on a schedule, a skill is looked up when it applies.
+ * Skills are reusable recipes ("use this when …"), separate from routines: a routine fires on a schedule,
+ * a skill is looked up when it applies.
+ *
+ * Two shelves. A bot's own, in its folder, which it writes with SaveSkill and the user can delete. And the
+ * ones that come with Halo, in the app's `skills/` folder: the same for every bot, read-only, each with the
+ * licence and the commit it was taken from beside it (skills/SOURCES.json). A bot's own skill of the same
+ * name is the one it gets.
+ *
+ * A skill is a folder with SKILL.md, as the Agent Skills format has it: front matter with a name and a
+ * description, the body, and files beside it that the body names, read when they are needed. Or, as every
+ * bot's skill was before, one .md file; SaveSkill still writes one, with the same front matter, so that a
+ * bot can be exported as it always was.
  */
+
+/** A value as YAML may quote it: SaveSkill writes JSON strings, people write single quotes. */
+function unquote(value: string): string {
+  if (/^".*"$/.test(value)) {
+    try {
+      return String(JSON.parse(value));
+    } catch {
+      /* not JSON after all: taken as written, without the quotes */
+    }
+  }
+  return value.replace(/^(['"])(.*)\1$/, '$2');
+}
+
+/** Front matter, or the old `# name` and `> description` lines, and the body after it. */
+export function parseSkill(raw: string, fallbackName: string): { name: string; description: string; body: string } {
+  const text = raw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+  const front = /^---\n([\s\S]*?)\n---\n?/.exec(text);
+  if (front) {
+    const fields: Record<string, string> = {};
+    let key = '';
+    for (const line of front[1]!.split('\n')) {
+      const field = /^([A-Za-z][\w-]*):\s*(.*)$/.exec(line);
+      if (field) {
+        key = field[1]!.toLowerCase();
+        // `>` and `|` start a value on the lines below; quotes round a value are not part of it.
+        fields[key] = /^[>|][-+]?$/.test(field[2]!.trim()) ? '' : unquote(field[2]!.trim());
+      } else if (key && /^\s+\S/.test(line)) {
+        fields[key] = `${fields[key] ? `${fields[key]} ` : ''}${line.trim()}`;
+      }
+    }
+    return { name: fields.name || fallbackName, description: fields.description ?? '', body: text.slice(front[0].length).trim() };
+  }
+  // The name and the line about it are at the top. Further down, `#` and `>` are the recipe's own.
+  const head = /^\s*#[ \t]+(.+)(?:\s*\n[ \t]*>[ \t]*(.*))?/.exec(text);
+  return { name: head?.[1]?.trim() ?? fallbackName, description: head?.[2]?.trim() ?? '', body: text.slice(head?.[0].length ?? 0).trim() };
+}
+
+const isFolder = (path: string) => {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
+/** Every skill on one shelf: a folder with SKILL.md, or a .md file of the old kind. */
+function shelf(dir: string, builtIn: boolean): Skill[] {
+  if (!isFolder(dir)) return [];
+  const found: Skill[] = [];
+  for (const entry of readdirSync(dir).sort()) {
+    const path = join(dir, entry);
+    if (isFolder(path) && existsSync(join(path, 'SKILL.md'))) {
+      const files = readdirSync(path, { recursive: true })
+        .map((f) => String(f).replaceAll('\\', '/'))
+        .filter((f) => f !== 'SKILL.md' && !isFolder(join(path, f)));
+      found.push({ id: entry, ...parseSkill(readFileSync(join(path, 'SKILL.md'), 'utf8'), entry), updatedAt: 0, ...(builtIn ? { builtIn } : {}), files });
+    } else if (!builtIn && entry.endsWith('.md')) {
+      const id = entry.replace(/\.md$/, '');
+      found.push({ id, ...parseSkill(readFileSync(path, 'utf8'), id), updatedAt: 0 });
+    }
+  }
+  return found;
+}
+
 export class SkillStore {
   private dir: string;
+  private builtInDir?: string;
 
-  constructor(store: Store, agentId: string) {
+  /** `builtInDir` is the app's own `skills/` folder; without one a bot has only the skills it wrote. */
+  constructor(store: Store, agentId: string, builtInDir?: string) {
     this.dir = join(store.agentDir(agentId), 'skills');
+    this.builtInDir = builtInDir;
     mkdirSync(this.dir, { recursive: true });
   }
 
@@ -22,37 +99,50 @@ export class SkillStore {
     return name.trim().toLowerCase().normalize('NFC').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 60) || 'skill';
   }
 
+  /** The bot's own first, then the ones that come with Halo that it has none of the same name for. */
   list(): Skill[] {
-    if (!existsSync(this.dir)) return [];
-    return readdirSync(this.dir)
-      .filter((f) => f.endsWith('.md'))
-      .map((file) => {
-        const raw = readFileSync(join(this.dir, file), 'utf8');
-        // The name and the line about it are at the top. Further down, `#` and `>` are the recipe's own.
-        const head = /^\s*#[ \t]+(.+)(?:\s*\n[ \t]*>[ \t]*(.*))?/.exec(raw);
-        const name = head?.[1]?.trim() ?? file.replace(/\.md$/, '');
-        const description = head?.[2]?.trim() ?? '';
-        const body = raw.slice(head?.[0].length ?? 0).trim();
-        return { id: file.replace(/\.md$/, ''), name, description, body, updatedAt: 0 };
-      });
+    const own = shelf(this.dir, false);
+    const taken = new Set(own.flatMap((s) => [s.id, this.slug(s.name)]));
+    return [...own, ...(this.builtInDir ? shelf(this.builtInDir, true).filter((s) => !taken.has(s.id) && !taken.has(this.slug(s.name))) : [])];
   }
 
   read(nameOrId: string): Skill | undefined {
     const key = this.slug(nameOrId);
-    return this.list().find((s) => s.id === key || this.slug(s.name) === key);
+    return this.list().find((s) => s.id === key || this.slug(s.id) === key || this.slug(s.name) === key);
+  }
+
+  /**
+   * A file a skill names, beside its SKILL.md. Only inside that skill's folder, and only as text: the
+   * name comes from a model that may have read a page telling it to ask for something else.
+   */
+  readFile(nameOrId: string, file: string): { text: string } | { error: string } {
+    const skill = this.read(nameOrId);
+    if (!skill) return { error: 'No skill by that name.' };
+    const base = skill.builtIn ? join(this.builtInDir!, skill.id) : join(this.dir, skill.id);
+    if (!isFolder(base)) return { error: `${skill.name} is one file and has nothing beside it.` };
+    const path = resolve(base, file);
+    const inside = relative(base, path);
+    if (!inside || inside.startsWith('..') || isAbsolute(inside) || !existsSync(path) || isFolder(path)) {
+      return { error: `${skill.name} has no file ${file}. It has: ${skill.files?.join(', ') || 'nothing but SKILL.md'}.` };
+    }
+    const bytes = readFileSync(path);
+    if (bytes.includes(0)) return { error: `${file} is not text.` };
+    return { text: bytes.toString('utf8') };
   }
 
   write(name: string, description: string, body: string): Skill {
     const id = this.slug(name);
-    const content = `# ${name.trim()}\n> ${description.trim()}\n\n${body.trim()}\n`;
-    writeFileSafe(join(this.dir, `${id}.md`), content);
+    const line = (text: string) => JSON.stringify(text.replace(/\s+/g, ' ').trim());
+    writeFileSafe(join(this.dir, `${id}.md`), `---\nname: ${line(name)}\ndescription: ${line(description)}\n---\n\n${body.trim()}\n`);
     return { id, name: name.trim(), description: description.trim(), body: body.trim(), updatedAt: Date.now() };
   }
 
+  /** Only a bot's own. The ones that come with Halo are the same for every bot and stay. */
   delete(nameOrId: string): boolean {
     const skill = this.read(nameOrId);
-    if (!skill) return false;
-    rmSync(join(this.dir, `${skill.id}.md`), { force: true });
+    if (!skill || skill.builtIn) return false;
+    const folder = join(this.dir, skill.id);
+    rmSync(isFolder(folder) ? folder : join(this.dir, `${skill.id}.md`), { recursive: true, force: true });
     return true;
   }
 }
