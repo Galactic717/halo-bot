@@ -33,6 +33,7 @@ The boundaries this project claims, which are the ones worth attacking:
 | An installed Halo takes its box helper from its own folder only | `host/box.ts` `helperPath` |
 | A box command that cannot be confined is refused, never run with the user's rights | `host/tools/core.ts` `runShell`, `host/box.ts` `confinementProblem` |
 | Anything from outside is fenced and cannot forge the marker | `host/fence.ts` |
+| A skill that comes with Halo is the file that was read before it went in, at a pinned commit, and nothing in it runs; a skill a bot saved itself reaches it as data, not as Halo's word | `skills/SOURCES.json`, `host/skills.ts`, `host/fence.ts`; `host/skills.test.ts` |
 | Every gated action is recorded before it runs | `host/audit.ts`, `host/runner.ts` `gate` |
 | A row changed, removed, inserted or cut off the end of the trail afterwards is detected | `host/audit.ts` `verify` |
 | A `ref` resolves against the page Halo actually looked at | `electron/computer.ts` |

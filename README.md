@@ -50,7 +50,8 @@ first, and the record of that decision is written before the action runs.
   Ready-made ones for a morning brief, a check-in and a page to watch. A routine that only fails says so
   once and switches itself off after three.
 - **Learns.** Memory you can read and edit as text, skills a bot writes for itself, and skills it takes
-  from watching you do a task once.
+  from watching you do a task once. Three come with it: data files in PowerShell, SQL and the notes of a meeting.
+  Halo finds the one a request is for and opens it before the bot starts.
 
 <img src="docs/screenshots/work.png" width="900" alt="The Work screen: a permission request to answer, a bot at work with its plan, and the next scheduled runs">
 

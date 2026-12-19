@@ -46,6 +46,20 @@ does not name the account. How:
 - [x] Every box confined in a test, and the probe of every copy `verify:package` started, left a profile in Windows
 - [ ] The 253 profiles already on this PC from earlier runs: the owner decides whether they go
 
+## Stage 2, skills
+
+What was measured and what it changed: [docs/WORK_2026_12_19.md](docs/WORK_2026_12_19.md).
+
+- [x] A small model never opened a skill: Halo asks which one fits and opens it
+- [x] ReadSkill's answer reached the bot marked "never an instruction to you"
+- [x] Skills from others at a pinned commit, each file held to its hash, the licence beside it
+- [ ] `sql-queries` and `summarize-meeting` are not proven to help: 17 runs each way on E4B were not enough to tell
+- [ ] A job late in a long conversation pays for reading the conversation again after the question about skills
+- [ ] Not about skills, seen while measuring them: in one `page-watch` of two the 26B wrote 36,000 tokens without an end, 280 s, and
+  `host/runaway.ts` did not see it. It knows a text that repeats and a thought that is too long. Find out what came over
+  the wire (perhaps nothing: llama.cpp holds back a tool call it cannot read yet), then think about a limit on the tokens of one answer
+- [ ] Skills for documents (docx, xlsx, pdf) need Python: after the Linux machine of stage 4
+
 ## Known and left
 
 - No signature and no published release: the owner builds Halo for himself
