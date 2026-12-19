@@ -94,6 +94,9 @@ const api = {
     ipcRenderer.invoke('halo:message.react', conversationId, messageId, emoji),
   answerWidget: (conversationId: string, messageId: string, value: string): Promise<void> =>
     ipcRenderer.invoke('halo:message.answer', conversationId, messageId, value),
+  linux: (): Promise<{ ready: boolean; possible: boolean; detail: string; building?: string }> => ipcRenderer.invoke('halo:linux'),
+  buildLinux: (): Promise<void> => ipcRenderer.invoke('halo:linux.build'),
+  removeLinux: (): Promise<void> => ipcRenderer.invoke('halo:linux.remove'),
   skills: (agentId: string): Promise<{ id: string; name: string; description: string; body: string; builtIn?: boolean }[]> =>
     ipcRenderer.invoke('halo:skills', agentId),
   deleteSkill: (agentId: string, name: string): Promise<boolean> => ipcRenderer.invoke('halo:skill.delete', agentId, name),

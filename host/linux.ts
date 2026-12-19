@@ -82,7 +82,20 @@ export async function buildLinux(recipeDir: string, onLine: (line: string) => vo
     child.on('error', () => resolve(-1));
   });
   const found = await findLinux(recipeDir);
+  if (found.ready) await removeLinux(recipeDir, name);
   return found.ready || code === 0 ? found : (state = { ...found, detail: `the build failed: ${last.slice(-3).join(' ').slice(0, 300)}` });
+}
+
+/** Takes the images away that Halo built, all but `keep`. Nothing else in WSL is touched: only names of this repository are. */
+export async function removeLinux(recipeDir: string, keep = ''): Promise<LinuxState> {
+  const tool = wslc();
+  if (tool) {
+    const { out } = await ask(tool, ['image', 'ls', '--format', 'json']);
+    const names = [...out.matchAll(new RegExp(`${REPOSITORY}:[0-9a-f]{12}(?![0-9a-f])`, 'g'))].map((m) => m[0]);
+    const split = [...out.matchAll(new RegExp(`"Repository":"${REPOSITORY}"[^{}]*?"Tag":"([0-9a-f]{12})"`, 'g'))].map((m) => `${REPOSITORY}:${m[1]}`);
+    for (const name of new Set([...names, ...split])) if (name !== keep) await ask(tool, ['image', 'rm', name], 120_000);
+  }
+  return findLinux(recipeDir);
 }
 
 /** What a command is run with. Apart, so that a test can hold every limit in it. */

@@ -20,6 +20,10 @@ RUN apt-get update \
  && pip install --break-system-packages --no-cache-dir python-pptx==1.0.2 \
  && rm -rf /var/lib/apt/lists/*
 
+# As it comes, matplotlib writes letters other than Latin into a PDF as drawings: seen, but not found or copied.
+RUN printf 'backend: Agg\npdf.fonttype: 42\n' > /etc/matplotlibrc
+ENV MATPLOTLIBRC=/etc/matplotlibrc
+
 RUN useradd --uid 1000 --no-create-home bot && mkdir /box && chown bot /box
 USER bot
 WORKDIR /box

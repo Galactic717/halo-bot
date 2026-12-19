@@ -44,7 +44,7 @@ export const WORKSPACE_TOOLS: Tool[] = [
     schema: {
       name: 'Linux',
       description:
-        'Run a bash command on your Linux machine. It has Python 3 with pandas, openpyxl, python-docx, python-pptx, pypdf and matplotlib, Node, LibreOffice (soffice), pandoc, pdftotext, tesseract (eng, ukr), ffmpeg, ImageMagick and Chromium. Your box is /box, and only what is written there is kept: each command gets a fresh machine. No network.',
+        'Run a bash command on your Linux machine. It has Python 3 with pandas, openpyxl, python-docx, python-pptx, pypdf and matplotlib, Node, LibreOffice (soffice), pandoc, pdftotext, OCR (tesseract scan.png - -l ukr+eng; without -l it reads English only), ffmpeg, ImageMagick and Chromium. Your box is /box, and only what is written there is kept: each command gets a fresh machine. No network.',
       parameters: {
         type: 'object',
         properties: {

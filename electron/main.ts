@@ -4,7 +4,7 @@ import { totalmem } from 'node:os';
 import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, copyFileSync, statSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { Store } from '../host/store';
-import { findLinux } from '../host/linux.ts';
+import { buildLinux, findLinux, linuxState, removeLinux } from '../host/linux.ts';
 import { Runner } from '../host/runner';
 import { enabledSlot, Scheduler } from '../host/scheduler';
 import { clampTriggers, nextRun } from '../host/triggers';
@@ -56,6 +56,9 @@ let mcp: McpManager;
 let quitting = false;
 /** What the startup probe found about the box; null until it has answered. */
 let confinement: Confinement | null = null;
+/** The last line of the build, while the Linux machine is being set up. */
+let linuxBuild: { line: string } | null = null;
+const linuxRecipe = () => join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'linux');
 
 function emit(event: HaloEvent) {
   if (win && !win.isDestroyed()) win.webContents.send('halo:event', event);
@@ -497,6 +500,25 @@ function registerIpc() {
 
   handle('halo:serverInfo', (_e, baseUrl: string) => serverInfo({ ...store.getSettings().provider, baseUrl }));
 
+  handle('halo:linux', () => ({ ...linuxState(), ...(linuxBuild ? { building: linuxBuild.line } : {}) }));
+  // Set up by the user's own press: it fetches some 2.5 GB, and a bot cannot ask for it.
+  handle('halo:linux.build', async () => {
+    if (linuxBuild) return;
+    linuxBuild = { line: 'starting' };
+    let shownAt = 0;
+    const found = await buildLinux(linuxRecipe(), (line) => {
+      linuxBuild = { line: line.slice(0, 160) };
+      if (Date.now() - shownAt < 250) return;
+      shownAt = Date.now();
+      emit({ type: 'linux', ...linuxState(), building: linuxBuild.line });
+    });
+    linuxBuild = null;
+    log(found.ready ? 'info' : 'error', 'linux.built', { ...found });
+    emit({ type: 'linux', ...found });
+  });
+  handle('halo:linux.remove', async () => {
+    if (!linuxBuild) emit({ type: 'linux', ...(await removeLinux(linuxRecipe())) });
+  });
   handle('halo:settings.models', async () => {
     try {
       return await listModels(store.getSettings().provider);
@@ -1025,7 +1047,10 @@ if (!app.requestSingleInstanceLock()) {
       emit({ type: 'confinement', ...result });
       if (result.confined) void findBoxPrograms(join(app.getPath('userData'), 'confinement-probe'), process.resourcesPath).then((found) => log('info', 'box.programs', { found: found.join(', ') }));
     });
-    void findLinux(join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'linux')).then((found) => log('info', 'linux.machine', { ...found }));
+    void findLinux(linuxRecipe()).then((found) => {
+      log('info', 'linux.machine', { ...found });
+      emit({ type: 'linux', ...found });
+    });
     scheduler = new Scheduler(store, runner, emit);
     local = new LocalModelControl(store, emit, () => void checkProvider(true));
     registerIpc();

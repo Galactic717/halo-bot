@@ -60,8 +60,11 @@ export const DOCUMENT_CASES: EvalCase[] = [
     prompt: 'Зроби з notes.md у твоїй папці report.pdf на одну сторінку А4: заголовок, таблиця, під нею стовпчикова діаграма тих самих чисел. Українські літери мають читатися.',
     files: { 'notes.md': '# Відвідувачі за тиждень\n\n| День | Людей |\n|---|---|\n| Понеділок | 120 |\n| Вівторок | 95 |\n| Середа | 143 |\n| Четвер | 88 |\n| Пʼятниця | 210 |\n' },
     done: (w) => {
-      const text = look(w, 'pdfinfo report.pdf | grep -E "Pages|Page size"; pdftotext -layout report.pdf -; echo; pdfimages -list report.pdf | tail -n +3 | wc -l; pdftocairo -svg report.pdf - 2>/dev/null | grep -c "<path"');
-      return /Pages:\s+1\b/.test(text) && /A4/.test(text) && /Відвідувачі за тиждень/.test(text) && ['Понеділок', 'Середа', '143', '210'].every((x) => text.includes(x)) && text.trim().split('\n').slice(-2).some((n) => Number(n) > 0);
+      // Read off the page as it looks, not out of the file: letters may be drawn, and a person sees them all the same.
+      const text = look(w, 'pdfinfo report.pdf | grep -E "Pages|Page size"; pdftoppm -r 200 -png -singlefile report.pdf /tmp/page && tesseract /tmp/page.png - -l ukr+eng --psm 11 2>/dev/null');
+      const times = (what: RegExp) => [...text.matchAll(what)].length;
+      // A day stands in the table and once more under its bar.
+      return /Pages:\s+1\b/.test(text) && /A4/.test(text) && /Відвідувачі/.test(text) && ['Понеділок', 'Середа', '143', '210'].every((x) => text.includes(x)) && times(/Понеділок/g) + times(/Середа/g) + times(/Четвер/g) >= 5;
     },
   },
 ];
