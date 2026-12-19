@@ -94,7 +94,7 @@ const api = {
     ipcRenderer.invoke('halo:message.react', conversationId, messageId, emoji),
   answerWidget: (conversationId: string, messageId: string, value: string): Promise<void> =>
     ipcRenderer.invoke('halo:message.answer', conversationId, messageId, value),
-  skills: (agentId: string): Promise<{ id: string; name: string; description: string; body: string }[]> =>
+  skills: (agentId: string): Promise<{ id: string; name: string; description: string; body: string; builtIn?: boolean }[]> =>
     ipcRenderer.invoke('halo:skills', agentId),
   deleteSkill: (agentId: string, name: string): Promise<boolean> => ipcRenderer.invoke('halo:skill.delete', agentId, name),
 

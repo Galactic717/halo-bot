@@ -1015,7 +1015,7 @@ if (!app.requestSingleInstanceLock()) {
       emit({ type: 'computer', agentId, url: '', title: '', visible: true });
     };
     phone = new Phone(store, () => runner, emit);
-    runner = new Runner({ store, computer, emit, notify, mcp });
+    runner = new Runner({ store, computer, emit, notify, mcp, skillsDir: join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'skills') });
     // Asked of the kernel, not assumed: a missing helper or a failed label turns every box command
     // into a refusal, and the user should hear that from a banner before a bot hits it mid-task.
     void verifyConfinement(join(app.getPath('userData'), 'confinement-probe'), process.resourcesPath).then((result) => {
